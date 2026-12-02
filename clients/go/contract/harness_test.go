@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -397,9 +398,99 @@ func (h *sqlServerHarness) start(t *testing.T) {
 	mustExec(t, pool, "CREATE TABLE app_orders ([key] NVARCHAR(255) PRIMARY KEY)")
 }
 
+// sqlServerResetLockTimeoutMS bounds the wait of a reset. SQL Server waits on a lock forever by
+// default, so a transaction that an earlier test left open made the reset hang until the Go test
+// timeout. The reset now fails fast and names the session that holds the lock.
+const sqlServerResetLockTimeoutMS = 10000
+
 func (h *sqlServerHarness) reset(t *testing.T) {
-	mustExec(t, h.pool, "DELETE FROM inbox")
-	mustExec(t, h.pool, "DELETE FROM app_orders")
+	t.Helper()
+
+	ctx := context.Background()
+
+	conn, err := h.pool.Conn(ctx)
+	if err != nil {
+		t.Fatalf("the reset connection did not open: %v", err)
+	}
+
+	defer func() {
+		// The setting belongs to the session, and the pool reuses the session.
+		_, _ = conn.ExecContext(ctx, "SET LOCK_TIMEOUT -1")
+		_ = conn.Close()
+	}()
+
+	if _, err := conn.ExecContext(ctx, fmt.Sprintf("SET LOCK_TIMEOUT %d", sqlServerResetLockTimeoutMS)); err != nil {
+		t.Fatalf("the lock timeout did not set: %v", err)
+	}
+
+	for _, statement := range []string{"DELETE FROM inbox", "DELETE FROM app_orders"} {
+		if _, err := conn.ExecContext(ctx, statement); err != nil {
+			t.Fatalf("the reset statement %q failed: %v\npool: %+v\n%s",
+				statement, err, h.pool.Stats(), sqlServerLockHolders(ctx, conn))
+		}
+	}
+}
+
+// sqlServerLockHolders describes every other user session that holds a lock, holds an open
+// transaction or runs a request, so a failed reset names what blocked it.
+func sqlServerLockHolders(ctx context.Context, conn *sql.Conn) string {
+	rows, err := conn.QueryContext(ctx, `
+		SELECT CONCAT(
+			'session=', s.session_id,
+			' status=', s.status,
+			' open_transactions=', s.open_transaction_count,
+			' transaction_begin=', COALESCE((
+				SELECT CONVERT(VARCHAR(30), MIN(a.transaction_begin_time), 126)
+				FROM sys.dm_tran_session_transactions st
+				JOIN sys.dm_tran_active_transactions a ON a.transaction_id = st.transaction_id
+				WHERE st.session_id = s.session_id), '-'),
+			' last_request_start=', CONVERT(VARCHAR(30), s.last_request_start_time, 126),
+			' last_request_end=', CONVERT(VARCHAR(30), s.last_request_end_time, 126),
+			' request=', COALESCE(r.command, '-'),
+			' wait=', COALESCE(r.wait_type, '-'),
+			' blocked_by=', COALESCE(r.blocking_session_id, 0),
+			' granted_locks=', (
+				SELECT COUNT(*) FROM sys.dm_tran_locks l
+				WHERE l.request_session_id = s.session_id AND l.request_status = 'GRANT'
+				  AND l.resource_type <> 'DATABASE'),
+			' last_sql=', REPLACE(REPLACE(COALESCE(q.text, '-'), CHAR(13), ' '), CHAR(10), ' '))
+		FROM sys.dm_exec_sessions s
+		LEFT JOIN sys.dm_exec_requests r ON r.session_id = s.session_id
+		LEFT JOIN sys.dm_exec_connections c ON c.session_id = s.session_id
+		OUTER APPLY sys.dm_exec_sql_text(c.most_recent_sql_handle) q
+		WHERE s.is_user_process = 1
+		  AND s.session_id <> @@SPID
+		  AND (s.open_transaction_count > 0
+		       OR r.session_id IS NOT NULL
+		       OR EXISTS (SELECT 1 FROM sys.dm_tran_locks l
+		                  WHERE l.request_session_id = s.session_id AND l.resource_type <> 'DATABASE'))
+		ORDER BY s.session_id`)
+	if err != nil {
+		return fmt.Sprintf("the lock holders could not be read: %v", err)
+	}
+
+	defer func() { _ = rows.Close() }()
+
+	var lines []string
+
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			return fmt.Sprintf("the lock holders could not be read: %v", err)
+		}
+
+		lines = append(lines, line)
+	}
+
+	if err := rows.Err(); err != nil {
+		return fmt.Sprintf("the lock holders could not be read: %v", err)
+	}
+
+	if len(lines) == 0 {
+		return "no other session holds a lock or an open transaction"
+	}
+
+	return "other sessions:\n" + strings.Join(lines, "\n")
 }
 
 func (h *sqlServerHarness) insertPending(t *testing.T, row pendingRow) string {
