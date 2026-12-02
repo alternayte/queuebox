@@ -112,6 +112,28 @@ class DocumentedStateSetTest {
         )
     }
 
+    /**
+     * PostgreSQL keeps a comment on each state column, and a reader of the catalog trusts it. V1
+     * named a `failed` outbox state and V2 left out `dead`, and nothing failed. The latest
+     * migration that sets a comment decides it, because each later COMMENT ON replaces the last.
+     */
+    @Test
+    fun `the PostgreSQL state column comments name the documented states`() {
+        val migrations = File(repositoryRoot, "postgres/src/main/resources/db/postgresql")
+            .listFiles { file -> file.name.matches(MIGRATION_NAME) }
+            .orEmpty()
+            .sortedBy { MIGRATION_NAME.find(it.name)!!.groupValues[1].toInt() }
+        assertTrue(migrations.isNotEmpty(), "No PostgreSQL migration was found.")
+
+        for (table in listOf("outbox", "inbox")) {
+            val pattern = Regex("""COMMENT ON COLUMN $table\.state IS 'Message state: ([^']*)'""")
+            val latest = migrations.mapNotNull { pattern.findAll(it.readText()).lastOrNull() }.lastOrNull()
+            assertTrue(latest != null, "No PostgreSQL migration sets a comment on $table.state.")
+            val commented = latest.groupValues[1].split(",").map { it.trim() }.toSet()
+            assertEquals(documentedStates(table), commented, "The $table.state comment differs from $statePagePath.")
+        }
+    }
+
     private fun assertSetsAreEqual(name: String, documented: Set<String>, written: Set<String>) {
         val undocumented = written - documented
         val extra = documented - written
@@ -180,6 +202,8 @@ class DocumentedStateSetTest {
 
     private companion object {
         val WIDTH_PATTERN = Regex("""state\s+N?VARCHAR\((\d+)\)""", RegexOption.IGNORE_CASE)
+
+        val MIGRATION_NAME = Regex("""^V(\d+)__.+\.sql$""")
 
         /** Each pattern matches one way a repository names a state literal. */
         val STATE_PATTERNS = listOf(

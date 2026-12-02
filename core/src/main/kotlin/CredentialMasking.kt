@@ -22,6 +22,7 @@ object CredentialMasking {
         masked = USER_INFO_SPACE_NO_SLASH.replace(masked) { match -> match.groupValues[1] + "***@" }
         masked = USER_INFO_NO_SPACE.replace(masked) { match -> match.groupValues[1] + "***@" }
         masked = PASSWORD_PARAMETER.replace(masked) { match -> match.groupValues[1] + "=***" }
+        masked = PASSWORD_PROPERTY.replace(masked) { match -> match.groupValues[1] + "=***" }
         return masked
     }
 
@@ -105,8 +106,14 @@ object CredentialMasking {
         SCHEME + "(?:[^\\s/@]*:(?:(?!://)\\S)*|[^\\s/@]*)@" + HOST_AFTER
     )
 
-    // Matches a password query parameter, whatever its separator.
-    private val PASSWORD_PARAMETER = Regex("(?i)([?&;](?:password|pwd|secret|token))=[^&;\\s]*")
+    // Matches a password query parameter of a URL. A URL holds no raw whitespace, so the value
+    // ends at the next parameter or at whitespace.
+    private val PASSWORD_PARAMETER = Regex("(?i)([?&](?:password|pwd|secret|token))=[^&;\\s]*")
+
+    // Matches a password property of a SQL Server JDBC string. There a value runs to the next
+    // semicolon and can hold a space, or it sits in braces and can hold a semicolon, with `}}` for
+    // a brace. A value that stopped at whitespace printed the rest of `password=my secret;`.
+    private val PASSWORD_PROPERTY = Regex("(?i)(;\\s*(?:password|pwd|secret|token)\\s*)=(?:\\{(?:[^}]|\\}\\})*\\}|[^;]*)")
 
     private val SECRET_HEADER_NAMES = listOf(
         "authorization",

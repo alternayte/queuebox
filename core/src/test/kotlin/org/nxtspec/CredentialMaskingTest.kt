@@ -58,6 +58,25 @@ class CredentialMaskingTest {
     }
 
     @Test
+    fun `maskUrl masks a SQL Server password that holds a space`() {
+        val result = CredentialMasking.maskUrl("jdbc:sqlserver://db:1433;databaseName=app;password=my secret;encrypt=true")
+
+        assertFalse(result.contains("my"), result)
+        assertFalse(result.contains("secret;"), result)
+        assertTrue(result.contains("databaseName=app"), result)
+        assertTrue(result.contains("encrypt=true"), result)
+    }
+
+    @Test
+    fun `maskUrl masks a SQL Server password in braces that holds a semicolon`() {
+        val result = CredentialMasking.maskUrl("jdbc:sqlserver://db:1433;password={a;b}}c};encrypt=true")
+
+        assertFalse(result.contains("a;b"), result)
+        assertFalse(result.contains("c}"), result)
+        assertTrue(result.contains("encrypt=true"), result)
+    }
+
+    @Test
     fun `maskHeaders masks a credential header only`() {
         val masked = CredentialMasking.maskHeaders(
             mapOf("Authorization" to "Bearer abc", "X-Api-Key" to "k1", "Accept" to "application/json")
