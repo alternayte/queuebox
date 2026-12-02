@@ -116,6 +116,12 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Check out the badge script
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/coverage-badge.sh
+          sparse-checkout-cone-mode: false
+
       - name: Download the coverage report
         uses: actions/download-artifact@v4
         with:
@@ -123,10 +129,11 @@ jobs:
           path: coverage
 
       - name: Generate the badge
-        uses: cicirello/jacoco-badge-generator@v2
-        with:
-          jacoco-csv-file: coverage/jacocoAggregatedReport.csv
-          badges-directory: badges
+        # The gate is set in lines, so the badge shows line coverage. Badge actions on the
+        # marketplace report instruction coverage, so a script reads the line columns.
+        run: |
+          mkdir -p badges
+          scripts/coverage-badge.sh coverage/jacocoAggregatedReport.csv badges/jacoco.svg
 
       - name: Push the badge to the badges branch
         env:

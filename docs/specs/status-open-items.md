@@ -23,8 +23,9 @@ maintainer questions 1 and 4 as closed.
   same since PR #123.
 - `clients/redaction-corpus.json` carries the spaced and the braced case — the three clients must
   agree, and the corpus is how they prove it.
-- The coverage badge comes from `cicirello/jacoco-badge-generator`, run on `main` after
-  `jacocoAggregatedReport` — no outside service can fail CI or freeze the badge.
+- `scripts/coverage-badge.sh` writes the coverage badge from the aggregated JaCoCo CSV, run on
+  `main` after `jacocoAggregatedReport` — no outside service can fail CI or freeze the badge, and
+  the badge actions on the marketplace report instruction coverage, not line coverage.
 - The badge shows line coverage of the aggregated report — CI already gates on that report.
 - CI pushes the SVG to a `badges` branch, and the README links the raw file there — a badge commit
   on `main` would trigger CI again.
