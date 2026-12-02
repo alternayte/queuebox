@@ -113,7 +113,9 @@ object CredentialMasking {
     // Matches a password property of a SQL Server JDBC string. There a value runs to the next
     // semicolon and can hold a space, or it sits in braces and can hold a semicolon, with `}}` for
     // a brace. A value that stopped at whitespace printed the rest of `password=my secret;`.
-    private val PASSWORD_PROPERTY = Regex("(?i)(;\\s*(?:password|pwd|secret|token)\\s*)=(?:\\{(?:[^}]|\\}\\})*\\}|[^;]*)")
+    private val PASSWORD_PROPERTY = Regex(
+        "(?i)(;\\s*(?:password|pwd|secret|token)\\s*)=" + "(?:\\{(?:[^}]|\\}\\})*\\}|[^;]*)"
+    )
 
     private val SECRET_HEADER_NAMES = listOf(
         "authorization",

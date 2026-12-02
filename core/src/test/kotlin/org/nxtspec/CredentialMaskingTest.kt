@@ -59,7 +59,9 @@ class CredentialMaskingTest {
 
     @Test
     fun `maskUrl masks a SQL Server password that holds a space`() {
-        val result = CredentialMasking.maskUrl("jdbc:sqlserver://db:1433;databaseName=app;password=my secret;encrypt=true")
+        val result = CredentialMasking.maskUrl(
+            "jdbc:sqlserver://db:1433;databaseName=app;password=my secret;encrypt=true"
+        )
 
         assertFalse(result.contains("my"), result)
         assertFalse(result.contains("secret;"), result)
