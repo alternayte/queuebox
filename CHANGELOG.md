@@ -11,6 +11,15 @@ the configuration schema and for the database schema.
 
 ### Fixed
 
+- **A SQL Server password with a space no longer prints in part.** The log mask ended a password
+  property at whitespace, so `password=my secret;` printed `secret`. In a SQL Server JDBC string a
+  property now masks up to the next semicolon, or the whole braced value.
+
+- **The PostgreSQL state column comments name the real states.** The V1 comment on
+  `outbox.state` named a `failed` state that no code writes, and the V2 comment on `inbox.state`
+  left out `dead`. Migration V15 sets both comments again. It changes no data and no schema
+  object, and it does nothing on SQL Server.
+
 - **Every module resolves through the Maven Central mirror.** The 0.9.2 mirror reached the
   settings only. Nine modules declared `mavenCentral()` in their own build file, and that block
   overrides the settings, so the build still met `429 Too Many Requests`. The modules no longer

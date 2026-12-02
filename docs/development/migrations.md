@@ -28,6 +28,7 @@ Each version number describes the same logical change on both databases.
 | `V12__add_updated_at_cursor.sql` | Add the `updated_at` column to the inbox (`TIMESTAMPTZ` / `DATETIME2`, `NOT NULL`, default `clock_timestamp()` / `SYSUTCDATETIME()`), fill existing rows with the latest of `created_at`, `scheduled_at`, `claimed_at` and `processed_at`, and add `idx_inbox_updated_at`. On PostgreSQL, also set the outbox `updated_at` default to `clock_timestamp()` and add `idx_outbox_updated_at`. Each state change sets the column, and inbox retention measures from it. See `docs/specs/updated-at-cursor.md`. A custom inbox table must add the column by hand, because QueueBox stops at startup without it. |
 | `V13__separate_pending_claim_indexes.sql` | On PostgreSQL, add `idx_inbox_push_pending` and drop `idx_inbox_consumption_pending` and `idx_inbox_pending`, so the pull claim has one index for its pending rows. See issue #117. No change on SQL Server. |
 | `V14__autovacuum_thresholds.sql` | On PostgreSQL, set the autovacuum and analyze thresholds of `inbox` and `outbox`. Keep each key that the table already carries. See issue #116. No change on SQL Server. |
+| `V15__correct_state_comments.sql` | On PostgreSQL, set the comments of `outbox.state` and `inbox.state` to the states the repositories write. V1 named a `failed` outbox state that no code writes, and V2 left out the `dead` inbox state. No change on SQL Server. |
 
 ## Policy
 

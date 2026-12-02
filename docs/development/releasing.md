@@ -108,8 +108,8 @@ to the GitHub container registry with three tags.
 | The minor version | `ghcr.io/alternayte/queuebox:0.1` |
 | The latest release | `ghcr.io/alternayte/queuebox:latest` |
 
-The workflow attaches the software bill of materials and the provenance attestation to the GitHub
-release.
+The workflow attaches the software bill of materials to the GitHub release. It pushes the
+provenance attestation to the registry, beside the image.
 
 ## Verify the release
 

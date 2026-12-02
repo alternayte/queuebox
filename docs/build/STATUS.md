@@ -727,22 +727,24 @@ claim commits, then takes the free rows" fails when the lock is released before 
 interleaving that breaks the per-aggregate guarantee still has no test of its own. The
 guarantee now rests on the same lock-until-commit rule as PostgreSQL.
 
-**2. Two credential shapes with no sink today.** A JDBC connection string of the form
-`password=my secret;` keeps its tail, because the value pattern stops at whitespace, and
-`DestinationAuthConfig.OAuth2.extraParams` is a plain map that no mask covers. Neither reaches a
-log in the shipped application: the second is blocked by `PublisherRegistry`. A future call site
-would open both.
+**2. Two credential shapes with no sink today. The first is closed on 2026-12-02.** A JDBC
+connection string of the form `password=my secret;` kept its tail, because the value pattern
+stopped at whitespace. `CredentialMasking` now masks a SQL Server password property up to the next
+semicolon, or the whole braced value. `DestinationAuthConfig.OAuth2.extraParams` is still a plain
+map that no mask covers. It reaches no log in the shipped application, because `PublisherRegistry`
+blocks it. A future call site would open it.
 
-**3. Two shipped SQL comments drifted.** `V1__create_outbox.sql` names a `failed` state that no
-repository writes, and `V2__create_inbox.sql` omits `dead`, which `storeDead` writes. A migration
-is immutable once released, so the correction needs a new version rather than an edit.
-`DocumentedStateSetTest` guards the Markdown and not the shipped SQL.
+**3. Two shipped SQL comments drifted. Closed on 2026-12-02 by V15.**
+`V1__create_outbox.sql` named a `failed` state that no repository writes, and
+`V2__create_inbox.sql` omitted `dead`, which `storeDead` writes. Both are PostgreSQL column
+comments. `V15__correct_state_comments.sql` sets both comments again, and the SQL Server V15 keeps
+the version numbers equal. `DocumentedStateSetTest` now checks that the latest comment on each
+state column names the documented state set.
 
-**4. Two documentation slips.** `docs/getting-started.md` gives a `--profile rabbitmq` command
-without `-f docker-compose.yml`, nine lines after it explains that `-f` is required, so that one
-command starts the development loop. `docs/development/releasing.md` and
-`docs/development/building.md` say the release ATTACHES the provenance attestation; the workflow
-attaches the SBOM and pushes the provenance to the registry.
+**4. Two documentation slips. Closed on 2026-12-02.** `docs/getting-started.md` no longer exists,
+so its `--profile rabbitmq` command went with it. `docs/development/releasing.md` and
+`docs/development/building.md` now say that the release attaches the bill of materials to the
+GitHub release and pushes the provenance attestation to the registry.
 
 **5. The gate never passed.** Twelve passes, every one with a confirmed finding. The rate did not
 reach zero. A thirteenth pass would probably find something, and the honest reading of that is
@@ -849,13 +851,8 @@ and the compatibility jobs run the repository tests of one dialect against each 
 **4. `CODE_OF_CONDUCT.md` carries the GitHub noreply commit address**, which receives no mail. It
 needs a real inbox.
 
-**5. The breaking changes need a release note, and one of them needs an operator step.**
-`CHANGELOG.md` carries them all under `### Breaking changes`. `retention.inbox.policy: COUNT` now
-fails the startup, the RabbitMQ source default topic changed from `{{ eventType }}` to
-`{{ source }}`, and `outbox.maxAttempts` now reaches the message. None of those had a working
-behaviour before, so no deployment loses one.
-
-The V6 migration is different, and it is the one to put in front of a reader. It is additive, but
-the old timestamp claim fence and the new token fence must never run at the same time, because an
-old worker can complete a row that a new worker owns. Anyone running a pre-release build must stop
-every worker, apply V6 and V7, then start the new workers.
+**5. The breaking changes have a release note, and the V6 operator step is written down.
+Closed.** `CHANGELOG.md` carries the breaking changes under `### Breaking changes`, and its entry
+"The V6 migration needs every old worker stopped first" states the operator step. The upgrade
+guide `site/src/content/docs/how-to/upgrade.mdx` repeats it under "V6: the claim token and the
+lease": stop every old worker, apply V6 and then V7, and start the new workers.
