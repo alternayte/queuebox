@@ -16,9 +16,9 @@ the configuration schema and for the database schema.
   value now prints as a mask and accepts a `file:` reference. The YAML form and the environment
   variables do not change.
 - **A braced connection string value no longer prints in part.** The error sanitizer ended a
-  `key=value` value at the first semicolon, so `password={a;b}` printed `b}`. The server and the
-  Go, TypeScript and C# clients now read a braced value to its closing brace, and the clients mask
-  a SQL Server password property that holds a space, as the server does.
+  `key=value` value at the first semicolon, so `password={a;b}` printed `b}`. The sanitizer now
+  reads a braced value to its closing brace. The clients ship the same fix in Go 0.4.2,
+  TypeScript 0.4.1 and C# 0.6.1.
 
 ### Fixed
 
@@ -36,6 +36,21 @@ the configuration schema and for the database schema.
   overrides the settings, so the build still met `429 Too Many Requests`. The modules no longer
   declare repositories, and the settings set `FAIL_ON_PROJECT_REPOS`, so a new block fails the
   build.
+
+## Client libraries: Go 0.4.2, TypeScript 0.4.1, C# 0.6.1 — 2026-12-02
+
+The tags `clients/go/v0.4.2`, `typescript-v0.4.1` and `csharp-v0.6.1` ship the three clients. The
+server image stays at 0.9.2. The clients need no schema change.
+
+### Security
+
+- **A braced connection string value no longer prints in part.** The error sanitizer ended a
+  `key=value` value at the first semicolon, so `password={a;b}` printed `b}`. Each client now
+  reads a braced value to its closing brace, with `}}` as an escaped brace.
+- **A SQL Server password with a space or a semicolon no longer prints in part.** Each client
+  masks a `;password=` property (also `pwd`, `secret` and `token`) up to the next semicolon, or
+  the whole braced value, as the server does. `clients/redaction-corpus.json` carries both cases,
+  so the server and the three clients prove the same result.
 
 ## Client libraries: Go 0.4.1 — 2026-12-02
 
