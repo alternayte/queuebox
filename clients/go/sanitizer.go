@@ -43,6 +43,11 @@ var authSchemes = []string{"Basic", "Bearer", "Digest", "Negotiate", "Token"}
 
 const quotedValue = `"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?`
 
+// bracedValue is the connection string notation of SQL Server and .NET. It ends at its closing
+// brace, so a semicolon inside the braces cannot cut the redaction short, and "}}" is an escaped
+// brace.
+const bracedValue = `\{(?:\}\}|[^}\n])*\}?`
+
 // A key writes its word separator as '-', '_' or '.', so every form of one key matches one
 // pattern. The pattern also accepts a key with no separator at all.
 func keyAlternative(key string) string {
@@ -66,6 +71,7 @@ var (
 	userInfoSpaceNoSlash   *regexp2.Regexp
 	userInfoNoSpace        *regexp2.Regexp
 	passwordParameter      *regexp.Regexp
+	passwordProperty       *regexp.Regexp
 )
 
 func init() {
@@ -89,9 +95,9 @@ func init() {
 	// on every failure, so a long driver message stalled the worker. See the benchmark.
 	secretPattern = regexp.MustCompile(
 		`(?i)([A-Za-z0-9_]{0,64}(?:` + strings.Join(alternatives, "|") + `))\b"?\s*(?:` +
-			`:+\s*(?:` + quotedValue + `|` + schemePrefix + `[^,;}\]&\n"]*)` +
+			`:+\s*(?:` + quotedValue + `|` + bracedValue + `|` + schemePrefix + `[^,;}\]&\n"]*)` +
 			`|` +
-			`=+\s*(?:` + quotedValue + `|` + schemePrefix + `[^\s,;}\]&\n"]*)` +
+			`=+\s*(?:` + quotedValue + `|` + bracedValue + `|` + schemePrefix + `[^\s,;}\]&\n"]*)` +
 			`)`)
 
 	// Matches a bare authentication scheme and the token that follows it.
@@ -121,7 +127,12 @@ func init() {
 	userInfoSpaceWithSlash = regexp2.MustCompile(scheme+user+slashRun+`\s`+slashRun+`@`+plausibleHostAfter, regexp2.None)
 	userInfoSpaceNoSlash = regexp2.MustCompile(scheme+user+noSlashRun+`\s`+noSlashRun+`@`+hostAfter, regexp2.None)
 	userInfoNoSpace = regexp2.MustCompile(scheme+`(?:[^\s/@]*:(?:(?!://)\S)*|[^\s/@]*)@`+hostAfter, regexp2.None)
-	passwordParameter = regexp.MustCompile(`(?i)([?&;](?:password|pwd|secret|token))=[^&;\s]*`)
+	// A URL holds no raw whitespace, so a query parameter ends at the next parameter or at
+	// whitespace.
+	passwordParameter = regexp.MustCompile(`(?i)([?&](?:password|pwd|secret|token))=[^&;\s]*`)
+	// In a SQL Server connection string a value runs to the next semicolon and can hold a space,
+	// or it sits in braces and can hold a semicolon, with "}}" for a brace.
+	passwordProperty = regexp.MustCompile(`(?i)(;\s*(?:password|pwd|secret|token)\s*)=(?:\{(?:[^}]|\}\})*\}|[^;]*)`)
 }
 
 // looksLikeACredential decides whether the token after a bare scheme name is a credential.
@@ -191,6 +202,7 @@ func Sanitize(text string) string {
 	})
 
 	result = passwordParameter.ReplaceAllString(result, "${1}="+credentialMask)
+	result = passwordProperty.ReplaceAllString(result, "${1}="+credentialMask)
 
 	if len(result) <= MaxErrorLength {
 		return result

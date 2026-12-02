@@ -82,6 +82,9 @@ val jacocoAggregatedReport by tasks.registering(JacocoReport::class) {
         html.required = true
         html.outputLocation = layout.buildDirectory.dir("reports/jacoco/aggregated/html")
         xml.outputLocation = layout.buildDirectory.file("reports/jacoco/aggregated/jacocoAggregatedReport.xml")
+        // The coverage badge job reads the CSV. See the coverage-badge job in .github/workflows/ci.yml.
+        csv.required = true
+        csv.outputLocation = layout.buildDirectory.file("reports/jacoco/aggregated/jacocoAggregatedReport.csv")
     }
 }
 

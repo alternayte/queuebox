@@ -458,7 +458,7 @@ QueueBox sends a `POST` with the payload as the JSON body. A `2xx` status comple
 | `oauth2` | `clientSecret` | secret | required | The client secret. |
 | `oauth2` | `tokenUrl` | string | required | The token endpoint. The same URL rules as `baseUrl` apply. |
 | `oauth2` | `scope` | string | none | The `scope` parameter of the token request. |
-| `oauth2` | `extraParams` | map of strings | empty | Extra form parameters of the token request. |
+| `oauth2` | `extraParams` | map of secrets | empty | Extra form parameters of the token request. Each value is a secret: it accepts a `file:` reference and prints as a mask. |
 | `basic` | `username` | string | required | The user name of HTTP Basic authentication. |
 | `basic` | `password` | secret | required | The password. |
 | `header` | `headerName` | string | `Authorization` | The header that carries the credential. |

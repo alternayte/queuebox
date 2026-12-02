@@ -117,6 +117,18 @@
       "mustNotContain": ["he said", "ok"]
     },
     {
+      "name": "a SQL Server password property that holds a space",
+      "input": "connect jdbc:sqlserver://db:1433;databaseName=app;password=my secret;encrypt=true failed",
+      "mustNotContain": ["my", "secret"],
+      "mustContain": ["databaseName=app", "encrypt=true failed"]
+    },
+    {
+      "name": "a SQL Server password property in braces that holds a semicolon",
+      "input": "connect jdbc:sqlserver://db:1433;password={a;b}}c};encrypt=true failed",
+      "mustNotContain": ["a;b", "c}"],
+      "mustContain": ["encrypt=true failed"]
+    },
+    {
       "name": "a sentence that names a password",
       "input": "The password was wrong and the broker closed the channel",
       "expected": "The password was wrong and the broker closed the channel"

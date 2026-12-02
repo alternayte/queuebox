@@ -727,12 +727,13 @@ claim commits, then takes the free rows" fails when the lock is released before 
 interleaving that breaks the per-aggregate guarantee still has no test of its own. The
 guarantee now rests on the same lock-until-commit rule as PostgreSQL.
 
-**2. Two credential shapes with no sink today. The first is closed on 2026-12-02.** A JDBC
-connection string of the form `password=my secret;` kept its tail, because the value pattern
-stopped at whitespace. `CredentialMasking` now masks a SQL Server password property up to the next
-semicolon, or the whole braced value. `DestinationAuthConfig.OAuth2.extraParams` is still a plain
-map that no mask covers. It reaches no log in the shipped application, because `PublisherRegistry`
-blocks it. A future call site would open it.
+**2. Two credential shapes with no sink today. Closed on 2026-12-02.** A JDBC connection string
+of the form `password=my secret;` kept its tail, because the value pattern stopped at whitespace.
+`CredentialMasking` now masks a SQL Server password property up to the next semicolon, or the
+whole braced value, and the server and the three client sanitizers accept a braced value in their
+`key=value` pattern. `clients/redaction-corpus.json` carries both shapes.
+`DestinationAuthConfig.OAuth2.extraParams` is now a `Map<String, Secret>`, so no value prints, and
+each value accepts a `file:` reference. See `docs/specs/status-open-items.md`.
 
 **3. Two shipped SQL comments drifted. Closed on 2026-12-02 by V15.**
 `V1__create_outbox.sql` named a `failed` state that no repository writes, and
@@ -824,10 +825,11 @@ released.** The remaining work is the maintainer's, below.
 
 ## Open questions for the maintainer
 
-**1. F-083 is now met, except for a measured coverage figure.** The repository is public, and it
-carries the suggested description and the eleven suggested topics. The build, security, release,
-license and coverage badges resolve. The coverage badge still states the gate that CI enforces
-rather than a measured figure, because the project has adopted no coverage service.
+**1. F-083 is met. Closed on 2026-12-02.** The repository is public, and it carries the suggested
+description and the eleven suggested topics. The build, security, release, license and coverage
+badges resolve. The coverage badge shows the measured line coverage of the aggregated JaCoCo
+report. The `coverage-badge` job of `ci.yml` writes it to the `badges` branch on each push to
+`main`, with no outside service.
 
 **2. F-063 is closed. The release ran and needed no extra permission.** The `packages: write`
 that the job already declared was enough for the GHCR login, so no maintainer grant was needed.
@@ -848,8 +850,9 @@ The database matrix used to run the whole suite once per entry, which starved fi
 runners at the same time and failed different unrelated tests in each. The suite now runs once,
 and the compatibility jobs run the repository tests of one dialect against each older version.
 
-**4. `CODE_OF_CONDUCT.md` carries the GitHub noreply commit address**, which receives no mail. It
-needs a real inbox.
+**4. `CODE_OF_CONDUCT.md` names a working address. Closed on 2026-12-02.** It carried the GitHub
+noreply commit address, which receives no mail. It now names a mail alias that the maintainer
+created for conduct reports.
 
 **5. The breaking changes have a release note, and the V6 operator step is written down.
 Closed.** `CHANGELOG.md` carries the breaking changes under `### Breaking changes`, and its entry

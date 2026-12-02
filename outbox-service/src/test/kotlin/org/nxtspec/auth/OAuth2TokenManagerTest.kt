@@ -120,12 +120,12 @@ class OAuth2TokenManagerTest {
             clientId = "client-id",
             clientSecret = Secret("client-secret"),
             tokenUrl = "https://auth.example.com/token",
-            extraParams = mapOf("audience" to "https://api.example.com")
+            extraParams = mapOf("audience" to Secret("https://api.example.com"))
         )
 
         tokenManager.getToken(config)
 
-        assertTrue(capturedFormData!!.contains("audience="))
+        assertTrue(capturedFormData!!.contains("audience=https%3A%2F%2Fapi.example.com"), capturedFormData)
 
         tokenManager.close()
     }

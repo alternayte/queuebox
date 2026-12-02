@@ -104,6 +104,53 @@ jobs:
           path: "**/build/reports/tests/test"
           if-no-files-found: warn
 
+  coverage-badge:
+    name: Coverage badge
+    # The README badge shows the measured line coverage of the aggregated JaCoCo report. Only a
+    # push to main writes it, so a pull request never changes it. The badge lives on the `badges`
+    # branch, because a badge commit on main would start this workflow again. No outside service
+    # takes part, so nothing outside the repository can fail CI or freeze the badge.
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download the coverage report
+        uses: actions/download-artifact@v4
+        with:
+          name: coverage
+          path: coverage
+
+      - name: Generate the badge
+        uses: cicirello/jacoco-badge-generator@v2
+        with:
+          jacoco-csv-file: coverage/jacocoAggregatedReport.csv
+          badges-directory: badges
+
+      - name: Push the badge to the badges branch
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          git init -q publish
+          cd publish
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if git fetch -q --depth 1 origin badges; then
+            git checkout -q -B badges FETCH_HEAD
+          else
+            git checkout -q --orphan badges
+          fi
+          cp ../badges/jacoco.svg jacoco.svg
+          git add jacoco.svg
+          if git diff --cached --quiet; then
+            echo "The coverage badge did not change."
+            exit 0
+          fi
+          git commit -q -m "Update the coverage badge for ${GITHUB_SHA}"
+          git push -q origin badges
+
   compatibility:
     name: ${{ matrix.database }} ${{ matrix.version }}
     runs-on: ubuntu-latest

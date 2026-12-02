@@ -4,7 +4,7 @@
 [![security](https://github.com/alternayte/queuebox/actions/workflows/security.yml/badge.svg)](https://github.com/alternayte/queuebox/actions/workflows/security.yml)
 [![release](https://img.shields.io/github/v/tag/alternayte/queuebox?label=release&sort=semver)](https://github.com/alternayte/queuebox/releases)
 [![license](https://img.shields.io/github/license/alternayte/queuebox)](LICENSE)
-[![coverage](https://img.shields.io/badge/coverage-80%25%20line%2C%2070%25%20branch-informational)](TESTING.md)
+[![coverage](https://raw.githubusercontent.com/alternayte/queuebox/badges/jacoco.svg)](TESTING.md)
 
 QueueBox implements the transactional outbox and the idempotent inbox for you. Your application
 writes a row and reads a row. QueueBox handles the delivery, the retries, the deduplication, and

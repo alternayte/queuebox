@@ -21,6 +21,7 @@ class ConfigSecretTest {
         "bearer-token-VALUE",
         "api-key-VALUE",
         "hmac-secret-VALUE",
+        "extra-param-VALUE",
         // These live in a String field that carries one credential part. The printed form of
         // the enclosing object masks them. See F-038.
         "url-password-VALUE",
@@ -53,6 +54,7 @@ class ConfigSecretTest {
             "oauth-secret-VALUE",
             (oauth as DestinationAuthConfig.OAuth2).clientSecret.reveal()
         )
+        assertEquals("extra-param-VALUE", oauth.extraParams.getValue("client_assertion").reveal())
 
         val basic = (config.destinations["basic-api"] as DestinationConfig.Http).auth
         assertEquals(
@@ -133,6 +135,11 @@ class ConfigSecretTest {
             val config = ConfigLoader.load("file-secret-config.yml")
 
             assertEquals("password-from-file-VALUE", config.database.password.reveal())
+            val oauth = (config.destinations.getValue("oauth-api") as DestinationConfig.Http).auth
+            assertEquals(
+                "password-from-file-VALUE",
+                (oauth as DestinationAuthConfig.OAuth2).extraParams.getValue("client_assertion").reveal()
+            )
             assertFalse(config.toString().contains("password-from-file-VALUE"))
             assertTrue(config.database.toString().contains(Secret.MASK))
         } finally {
