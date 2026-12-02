@@ -11,6 +11,15 @@ the configuration schema and for the database schema.
 
 ### Fixed
 
+- **The Go client no longer leaves a SQL Server transaction open when it stops.** `Run` cancelled
+  the claim with the caller's context. When the cancellation landed after the server ran the
+  claim but before the commit, `database/sql` rolled back with the cancelled context, and
+  go-mssqldb returned without a rollback on the server. The pool kept the session with the
+  transaction open and the claimed rows locked, so every later statement on those rows waited.
+  An application that stops a worker and keeps its pool met this lock. The claim now runs
+  without the caller's cancellation, as the handler transaction already does, and `Run` stops
+  after it. The contract suite hung on this lock in CI.
+
 - **Every module resolves through the Maven Central mirror.** The 0.9.2 mirror reached the
   settings only. Nine modules declared `mavenCentral()` in their own build file, and that block
   overrides the settings, so the build still met `429 Too Many Requests`. The modules no longer
