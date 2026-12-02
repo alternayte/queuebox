@@ -211,7 +211,7 @@ routes:
     destination: protected-api
 ```
 
-QueueBox runs the client credentials flow against `tokenUrl`, and it sends the access token as a bearer token. `scope` and `extraParams` are optional.
+QueueBox runs the client credentials flow against `tokenUrl`, and it sends the access token as a bearer token. `scope` and `extraParams` are optional. Each `extraParams` value is a secret, so a field such as `client_assertion` can come from a `file:` reference, and no value prints in a log.
 
 </TabItem>
 <TabItem label="Basic">

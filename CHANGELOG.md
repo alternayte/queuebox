@@ -9,6 +9,17 @@ the configuration schema and for the database schema.
 
 ## [Unreleased]
 
+### Security
+
+- **Every OAuth2 `extraParams` value is a secret.** A token endpoint can take a credential in an
+  extra field, such as `client_assertion`, and a printed configuration showed every value. Each
+  value now prints as a mask and accepts a `file:` reference. The YAML form and the environment
+  variables do not change.
+- **A braced connection string value no longer prints in part.** The error sanitizer ended a
+  `key=value` value at the first semicolon, so `password={a;b}` printed `b}`. The server and the
+  Go, TypeScript and C# clients now read a braced value to its closing brace, and the clients mask
+  a SQL Server password property that holds a space, as the server does.
+
 ### Fixed
 
 - **A SQL Server password with a space no longer prints in part.** The log mask ended a password

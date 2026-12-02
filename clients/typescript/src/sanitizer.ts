@@ -33,6 +33,10 @@ function keyAlternative(key: string): string {
 }
 
 const QUOTED_VALUE = `"(?:\\\\.|[^"\\\\\\n])*"?|'(?:\\\\.|[^'\\\\\\n])*'?`;
+// A braced value is the connection string notation of SQL Server and .NET. It ends at its closing
+// brace, so a semicolon inside the braces cannot cut the redaction short, and "}}" is an escaped
+// brace.
+const BRACED_VALUE = `\\{(?:\\}\\}|[^}\\n])*\\}?`;
 
 // Matches "<key><separator><value>". The key accepts a prefix, so "PGPASSWORD" matches, and it
 // ends on a word boundary, so "passwordless" does not.
@@ -49,9 +53,9 @@ const QUOTED_VALUE = `"(?:\\\\.|[^"\\\\\\n])*"?|'(?:\\\\.|[^'\\\\\\n])*'?`;
 // what bounds a connection string value.
 const SECRET_PATTERN = new RegExp(
   `([A-Za-z0-9_]{0,64}(?:${SECRET_KEYS.map(keyAlternative).join("|")}))\\b"?\\s*(?:` +
-    `:+\\s*(?:${QUOTED_VALUE}|(?:(?:${AUTH_SCHEMES.join("|")})\\s+)?[^,;}\\]&\\n"]*)` +
+    `:+\\s*(?:${QUOTED_VALUE}|${BRACED_VALUE}|(?:(?:${AUTH_SCHEMES.join("|")})\\s+)?[^,;}\\]&\\n"]*)` +
     "|" +
-    `=+\\s*(?:${QUOTED_VALUE}|(?:(?:${AUTH_SCHEMES.join("|")})\\s+)?[^\\s,;}\\]&\\n"]*)` +
+    `=+\\s*(?:${QUOTED_VALUE}|${BRACED_VALUE}|(?:(?:${AUTH_SCHEMES.join("|")})\\s+)?[^\\s,;}\\]&\\n"]*)` +
     ")",
   "gi",
 );
@@ -88,14 +92,19 @@ const USER_INFO_SPACE_NO_SLASH = new RegExp(
   SCHEME_PART + USER_PART + NO_SLASH_RUN + "\\s" + NO_SLASH_RUN + "@" + HOST_AFTER, "g");
 const USER_INFO_NO_SPACE = new RegExp(
   SCHEME_PART + "(?:[^\\s/@]*:(?:(?!://)\\S)*|[^\\s/@]*)@" + HOST_AFTER, "g");
-const PASSWORD_PARAMETER = /([?&;](?:password|pwd|secret|token))=[^&;\s]*/gi;
+// A URL holds no raw whitespace, so a query parameter ends at the next parameter or at whitespace.
+const PASSWORD_PARAMETER = /([?&](?:password|pwd|secret|token))=[^&;\s]*/gi;
+// In a SQL Server connection string a value runs to the next semicolon and can hold a space, or it
+// sits in braces and can hold a semicolon, with "}}" for a brace.
+const PASSWORD_PROPERTY = /(;\s*(?:password|pwd|secret|token)\s*)=(?:\{(?:[^}]|\}\})*\}|[^;]*)/gi;
 
 function maskUrl(url: string): string {
   return url
     .replace(USER_INFO_SPACE_WITH_SLASH, `$1${MASK}@`)
     .replace(USER_INFO_SPACE_NO_SLASH, `$1${MASK}@`)
     .replace(USER_INFO_NO_SPACE, `$1${MASK}@`)
-    .replace(PASSWORD_PARAMETER, `$1=${MASK}`);
+    .replace(PASSWORD_PARAMETER, `$1=${MASK}`)
+    .replace(PASSWORD_PROPERTY, `$1=${MASK}`);
 }
 
 /**

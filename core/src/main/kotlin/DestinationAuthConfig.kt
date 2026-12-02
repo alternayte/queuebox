@@ -12,6 +12,10 @@ sealed class DestinationAuthConfig {
     /**
      * OAuth2 client credentials flow.
      * Fetches and caches access tokens automatically.
+     *
+     * Every [extraParams] value is a [Secret]. A token endpoint can take a credential in an extra
+     * field, such as `client_assertion`, and a list of credential key names misses some of them.
+     * A value also accepts a `file:` reference.
      */
     @Serializable
     @SerialName("oauth2")
@@ -20,7 +24,7 @@ sealed class DestinationAuthConfig {
         val clientSecret: Secret,
         val tokenUrl: String,
         val scope: String? = null,
-        val extraParams: Map<String, String> = emptyMap()
+        val extraParams: Map<String, Secret> = emptyMap()
     ) : DestinationAuthConfig()
 
     /**
