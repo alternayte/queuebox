@@ -75,8 +75,10 @@ func NewInboxWorker(db *sql.DB, options Options) (*InboxWorker, error) {
 
 // Run works until the context is cancelled.
 //
-// A cancellation stops the claiming at once. The handlers that already run keep their grace, and
-// a handler that does not finish inside it is cancelled and its message is abandoned. An
+// A cancellation starts no new claim. A claim already in flight finishes, because a cancelled
+// claim can leave its transaction open on a pooled connection, and the messages it claimed run
+// like the others. The handlers that already run keep their grace, and a handler that does not
+// finish inside it is cancelled and its message is abandoned. An
 // abandoned message is never completed; its lease expires and another worker takes it.
 func (w *InboxWorker) Run(ctx context.Context, handler Handler) error {
 	if handler == nil {
