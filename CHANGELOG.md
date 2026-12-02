@@ -17,6 +17,22 @@ the configuration schema and for the database schema.
   declare repositories, and the settings set `FAIL_ON_PROJECT_REPOS`, so a new block fails the
   build.
 
+## Client libraries: Go 0.4.1 — 2026-12-02
+
+The tag `clients/go/v0.4.1` ships the Go module. The server image stays at 0.9.2. The TypeScript
+client and the C# client did not change and stay at 0.4.0 and 0.6.0.
+
+### Fixed
+
+- **The Go client no longer leaves a SQL Server transaction open when it stops.** `Run` cancelled
+  the claim with the caller's context. When the cancellation landed after the server ran the
+  claim but before the commit, `database/sql` rolled back with the cancelled context, and
+  go-mssqldb returned without a rollback on the server. The pool kept the session with the
+  transaction open and the claimed rows locked, so every later statement on those rows waited.
+  An application that stops a worker and keeps its pool met this lock. The claim now runs
+  without the caller's cancellation, as the handler transaction already does, and `Run` stops
+  after it. The contract suite hung on this lock in CI.
+
 ## [0.9.2] — 2026-11-26
 
 This release ships the server image as `v0.9.2`. It has no migration and no configuration change.

@@ -191,8 +191,8 @@ policy := queuebox.RetryPolicyFunc(func(message queuebox.Message, failure error)
 
 ## Shutdown
 
-Cancel the context you passed to `Run`. The worker stops claiming at once. The handlers that
-already run keep `ShutdownGrace`, and a handler that does not finish inside it is cancelled. Its
+Cancel the context you passed to `Run`. The worker starts no new claim. A claim already in flight
+finishes, and its messages run like the others. The handlers that already run keep `ShutdownGrace`, and a handler that does not finish inside it is cancelled. Its
 message is abandoned: the library completes nothing, spends no attempt on it, and lets the lease
 expire so another worker takes it.
 
