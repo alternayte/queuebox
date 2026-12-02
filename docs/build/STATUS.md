@@ -66,9 +66,11 @@ gates at the end of Phase 2.
 2. **SQL Server aggregate exclusion.** The exclusion runs as its own statement. Inside
    the claim statement the same subquery makes SQL Server return no rows to a second
    concurrent claimer.
-3. **SQL Server lock owner.** `sp_getapplock` uses `Session`, because the driver runs
-   the claim with `@@TRANCOUNT` 0. The release runs in a `finally` block, and the
-   connection pool reset is the second safety net.
+3. **SQL Server lock owner.** `sp_getapplock` used `Session`, because the driver runs
+   the claim with `@@TRANCOUNT` 0, and the release ran in a `finally` block. That release
+   ran before the commit. `7f4f64c` (2026-10-03) replaced this decision: the claim opens
+   the implicit transaction first and takes a `Transaction` lock. See item 1 of "What the
+   gate still owes".
 4. **`claimed_at` column mapping.** `claimedAt` was added to the outbox and inbox
    column mapping, so an adopter with a custom schema can still map every column.
 5. **Inbox `dead` state.** F-002 requires the relay to fail a message to dead. The
@@ -707,14 +709,23 @@ The twelfth pass reported three blocking findings. All three are fixed in the fi
 pass also reported items it confirmed by reading and could NOT reproduce with a failing test. The
 gate rule makes those non-blocking, and they are recorded here because nobody has closed them.
 
-**1. SQL Server aggregate ordering. The strongest open item.**
-`sqlserver/src/main/kotlin/org/nxtspec/SqlServerInboxRepository.kt` releases the session
-application lock in a `finally` block INSIDE the transaction, so the release runs BEFORE the
-commit. A second replica can then take the lock, see no `processing` row for that aggregate, and
-claim a second message of the same aggregate. PostgreSQL uses `pg_advisory_xact_lock`, which holds
-to commit, so PostgreSQL is not affected. `docs/message-flow.md` states the guarantee absolutely,
-for both databases. The reviewer could not build the interleaving without editing production code.
-**Treat the per-aggregate ordering guarantee as unproven on SQL Server until this is settled.**
+**1. SQL Server aggregate ordering. Closed on 2026-10-03 by `7f4f64c`.**
+The twelfth pass found that `SqlServerInboxRepository.kt` released the session application lock
+in a `finally` block INSIDE the transaction, so the release ran BEFORE the commit. A second
+replica could then take the lock, see no `processing` row for that aggregate, and claim a second
+message of the same aggregate. PostgreSQL uses `pg_advisory_xact_lock`, which holds to commit, so
+PostgreSQL was not affected.
+
+`7f4f64c` moved the lock into `withClaimLock` in
+`sqlserver/src/main/kotlin/org/nxtspec/SqlServerClaimLock.kt`. On a connection in manual commit
+mode, the claim opens the implicit transaction and takes the lock with `@LockOwner =
+'Transaction'`, so the commit or the rollback releases it. A connection in auto-commit mode keeps
+a session lock, because each statement there commits when it runs.
+
+`SqlServerInboxRepositoryConcurrencyTest` checks the cause: "a second claim waits until the first
+claim commits, then takes the free rows" fails when the lock is released before the commit. The
+interleaving that breaks the per-aggregate guarantee still has no test of its own. The
+guarantee now rests on the same lock-until-commit rule as PostgreSQL.
 
 **2. Two credential shapes with no sink today.** A JDBC connection string of the form
 `password=my secret;` keeps its tail, because the value pattern stops at whitespace, and
