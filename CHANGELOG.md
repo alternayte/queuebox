@@ -9,8 +9,23 @@ the configuration schema and for the database schema.
 
 ## [Unreleased]
 
+## [0.9.3] — 2026-12-15
+
+This release ships the server image as `v0.9.3`. Migration V15 sets two PostgreSQL column
+comments again and changes no data. The configuration does not change. The pull clients do not
+change.
+
 ### Security
 
+- **The image upgrades busybox and sqlite-libs.** The 0.9.2 image carried CVE-2026-140044 in
+  busybox, busybox-binsh and ssl_client 1.37.0-r31, and CVE-2026-119373, CVE-2026-119374 and
+  CVE-2026-119379 in sqlite-libs 3.53.4-r0. The image now installs busybox 1.37.0-r32 and
+  sqlite-libs 3.54.1-r0.
+- **Jackson 3 has a floor of 3.1.7.** logstash-logback-encoder 9.0 brings Jackson 3, and its
+  3.0.1 release carries CVE-2026-29062, CVE-2026-68494, CVE-2026-89407, CVE-2026-89425 and
+  GHSA-2m67-wjpj-xhg9. The build raises `tools.jackson.core` to 3.1.7, next to the Jackson 2 floor.
+- **The CVE-2025-59250 suppression is gone.** It covered a scanner misread of mssql-jdbc
+  12.8.2.jre11. The driver is now 13.6.1.jre11, and the scan reports nothing for it.
 - **Every OAuth2 `extraParams` value is a secret.** A token endpoint can take a credential in an
   extra field, such as `client_assertion`, and a printed configuration showed every value. Each
   value now prints as a mask and accepts a `file:` reference. The YAML form and the environment
@@ -36,6 +51,20 @@ the configuration schema and for the database schema.
   overrides the settings, so the build still met `429 Too Many Requests`. The modules no longer
   declare repositories, and the settings set `FAIL_ON_PROJECT_REPOS`, so a new block fails the
   build.
+- **The build logic asks the Gradle Plugin Portal before Maven Central.** The ktlint Gradle plugin
+  exists only on the portal, so the mirror missed it and Gradle asked Maven Central next. A `429`
+  from Maven Central failed the resolution before Gradle reached the portal, and the Docker build
+  failed. The portal now comes first in `buildSrc/settings.gradle.kts`.
+
+### Changed
+
+- **Runtime dependencies move to current releases.** Debezium 3.4.3 to 3.6.3, Kafka (clients and
+  Connect) 4.1.2 to 4.3.2, Flyway 11.1.0 to 13.8.0, mssql-jdbc 12.8.2.jre11 to 13.6.1.jre11,
+  logstash-logback-encoder 8.0 to 9.0 and slf4j 2.0.16 to 2.0.20. Debezium 3.6.3 builds against
+  Kafka 4.3, so Kafka stays on 4.3 and not 4.4. The JSON log format does not change.
+- **The build moves to Gradle 9.8.2 and Kotlin 2.5.0.** The Docker build image follows the
+  wrapper. The software bill of materials comes from CycloneDX 3.5.1, keeps the same file name,
+  and still lists the runtime class path only.
 
 ## Client libraries: Go 0.4.2, TypeScript 0.4.1, C# 0.6.1 — 2026-12-02
 
@@ -848,7 +877,8 @@ release exists.
   cannot push a credential into a log.
 - The admin surface is off by default.
 
-[Unreleased]: https://github.com/AlterNayte/queuebox/compare/v0.9.2...HEAD
+[Unreleased]: https://github.com/AlterNayte/queuebox/compare/v0.9.3...HEAD
+[0.9.3]: https://github.com/AlterNayte/queuebox/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/AlterNayte/queuebox/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/AlterNayte/queuebox/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/AlterNayte/queuebox/compare/v0.8.1...v0.9.0
