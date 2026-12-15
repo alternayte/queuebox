@@ -6,7 +6,7 @@ The QueueBox user docs move to an Astro Starlight site in `site/`, hosted on Clo
 ## Decisions
 - Stack: Astro Starlight with `starlight-llms-txt`, as in deedbox and sluice — one pattern across the projects.
 - Host: the Cloudflare Pages project `queuebox-docs`. `DOCS_SITE` sets the site URL — a custom domain is a one-line change.
-- The site is the only home of the user docs. `docs/` keeps only `specs/`, `build/`, `adr/`, `development/` and `superpowers/` — one source, so no page drifts from another.
+- The site is the only home of the user docs. `docs/` keeps only `specs/`, `adr/`, `development/` and `hardening.md` — one source, so no page drifts from another.
 - The guides get a rewrite into the Diátaxis sections, not a file-by-file copy — each page answers one kind of question.
 - Tutorials: run QueueBox with Compose and deliver a first outbox row; receive a webhook into the inbox and consume it with a pull client.
 - How-to guides cover each broker bridge, HTTP fan-out, CDC capture, transforms, authentication, custom tables and columns, dead letters and replay, upgrades, and "Use QueueBox with coding agents".

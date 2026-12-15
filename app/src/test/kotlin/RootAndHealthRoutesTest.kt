@@ -19,8 +19,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
- * Item 10 of section 11 of `hardening-doc.md`. Every status code that a document states for an
- * endpoint must come out of a test.
+ * A rule of the hardening review, `docs/hardening.md`: every status code that a document states
+ * for an endpoint must come out of a test.
  *
  * Two documented answers had no test. `reference/http-api.mdx` of the docs site states that `GET /` returns
  * "QueueBox is running!". The README quick start and the HTTP API reference state that a ready

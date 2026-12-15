@@ -6,7 +6,7 @@ import kotlin.test.assertTrue
 import kotlin.test.fail
 
 /**
- * F-085 and section 10 of `hardening-doc.md`. One test per stated guarantee.
+ * Finding F-085 of `docs/hardening.md`. One test per stated guarantee.
  *
  * The `## Guarantees` section of the README ends each guarantee with a `Proved by` line. That
  * line names the test that proves the sentence. A name that points at nothing turns the section

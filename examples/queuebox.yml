@@ -1,6 +1,6 @@
 # The QueueBox configuration that docker-compose.yml mounts at /etc/queuebox/queuebox.yml.
 #
-# This file lives outside the build tree on purpose. See finding F-076 in hardening-doc.md.
+# This file lives outside the build tree on purpose. See finding F-076 in docs/hardening.md.
 # A change here needs a container restart, not a rebuild.
 #
 # An environment variable that starts with QUEUEBOX_ wins over any value in this file.

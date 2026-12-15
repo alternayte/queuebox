@@ -67,9 +67,10 @@ a running process can execute it.
 | `**/AppKt.class` | The process entry point. `main` wires the whole application together and then blocks on the HTTP server, so only a started process runs it. The file also holds `configureRouting`, which installs content negotiation and the root route. |
 | `**/AppKt$*.class` | The lambdas that `main` declares, including the three shutdown steps, for the same reason. |
 
-Every entry names ONE class. Finding F-070 removed the earlier suffix patterns `**/*Table.class`
-and `**/*Tables.class`, because a suffix also hid `DynamicTables`, which carries the column mapping
-feature. A new exclusion therefore names a class, never a suffix.
+Every entry names ONE class. Finding F-070 of [docs/hardening.md](docs/hardening.md) removed the
+earlier suffix patterns `**/*Table.class` and `**/*Tables.class`, because a suffix also hid
+`DynamicTables`, which carries the column mapping feature. A new exclusion therefore names a class,
+never a suffix.
 
 The exclusion hides the wiring itself, not the parts that the wiring composes. Each part has its
 own test: `ShutdownSequenceTest`, `MigrationGuardTest`, `BodySizeLimitTest`,

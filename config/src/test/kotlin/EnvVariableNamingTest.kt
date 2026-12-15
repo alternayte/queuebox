@@ -8,9 +8,9 @@ import kotlin.test.assertEquals
  * The documented environment variable convention must be the convention that works.
  *
  * `EnvConfigLoader` maps a single underscore to a path separator, and
- * `EnvConfigLoader.yamlPathToEnvKey` builds every name that a validation error prints. Section 9
- * of `hardening-doc.md` names `QUEUEBOX_DATABASE_URL` in finding F-073. A user who follows any of
- * those must configure the application.
+ * `EnvConfigLoader.yamlPathToEnvKey` builds every name that a validation error prints, such as
+ * `QUEUEBOX_DATABASE_URL`. A user who follows any of those must configure the application. See
+ * finding F-073 of `docs/hardening.md`.
  *
  * Each test overrides one value of a configuration file, because a variable that overrides a file
  * is the supported deployment shape. The packaged classpath resource is a fallback for a run that

@@ -191,7 +191,7 @@ no response time commitment for an issue.
 
 The maintainer, a software architect, designs QueueBox and writes much of the code with AI coding
 agents. So nothing rests on an agent's word: each guarantee above names a test that CI runs, and
-[docs/build/STATUS.md](docs/build/STATUS.md) lists each defect that review found and its fix.
+[docs/hardening.md](docs/hardening.md) lists each review finding and the test that proves its fix.
 
 ## License
 

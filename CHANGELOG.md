@@ -21,6 +21,10 @@ the configuration schema and for the database schema.
   Debezium?" and when not to use QueueBox.
 - **The README no longer names a version in prose.** It said `0.9.0` while the quick start
   pinned a later tag.
+- **`docs/hardening.md` lists the 85 findings of the hardening review**, each with its status and
+  the test that proves its fix. It replaces `hardening-doc.md`, `docs/build/` and
+  `docs/superpowers/`, which held the internal work order and the build plans and are no longer in
+  this repository.
 
 ## [0.9.3] — 2026-12-15
 

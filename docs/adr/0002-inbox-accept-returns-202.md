@@ -14,8 +14,8 @@ the row to the outbox later, and the poller delivers it later again. 202 Accepte
 work that the server accepted but did not complete. The single code 200 also gave the caller no way
 to tell a new message from a duplicate message without a read of the response body.
 
-Finding F-078 of `hardening-doc.md` recorded the problem. Section 2A of the same document holds the
-product decision of the maintainer. The decision is authoritative and closed.
+Finding F-078 of [docs/hardening.md](../hardening.md) recorded the problem. The maintainer made the
+product decision on 2026-09-03. The decision is authoritative and closed.
 
 ## Decision
 
