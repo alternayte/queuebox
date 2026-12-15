@@ -3,6 +3,7 @@ package org.nxtspec
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
@@ -394,5 +395,65 @@ class InboxRepositoryTest : PostgresTestBase() {
         val claimed = repository.claimPending(10).single()
 
         assertEquals(message.headers, claimed.headers)
+    }
+
+    // --- Initial delay. Issue #84. ---
+
+    private fun secondsUntilScheduled(key: String): Long = transaction {
+        exec(
+            "SELECT EXTRACT(EPOCH FROM (scheduled_at - clock_timestamp())) FROM inbox WHERE idempotency_key = '$key'"
+        ) { rows ->
+            rows.next()
+            rows.getDouble(1).toLong()
+        }!!
+    }
+
+    @Test
+    fun `a row stored with an initial delay is held until the delay passes`() = runBlocking {
+        repository.store(
+            InboxMessage(source = "orders", idempotencyKey = "held", payload = JsonObject(emptyMap())),
+            30.seconds
+        )
+        repository.store(InboxMessage(source = "orders", idempotencyKey = "free", payload = JsonObject(emptyMap())))
+
+        assertTrue(secondsUntilScheduled("held") in 25..30, "scheduled_at must be the receipt plus the delay.")
+        assertTrue(secondsUntilScheduled("free") <= 0, "A store without a delay schedules the row at once.")
+        assertEquals(listOf("free"), repository.claimPending(10).map { it.idempotencyKey })
+
+        transaction { exec("UPDATE inbox SET scheduled_at = scheduled_at - INTERVAL '31 seconds'") }
+
+        assertEquals(listOf("held"), repository.claimPending(10).map { it.idempotencyKey })
+    }
+
+    // --- Publish time order. Issue #91. ---
+
+    private fun published(key: String, aggregate: String, at: kotlin.time.Instant) = InboxMessage(
+        source = "orders",
+        idempotencyKey = key,
+        aggregateId = aggregate,
+        payload = JsonObject(emptyMap()),
+        publishedAt = at
+    )
+
+    @Test
+    fun `rows stored in reverse publish order leave the claim in publish order`() = runBlocking {
+        val now = Clock.System.now()
+        // The later message of the aggregate arrives first, as it does with two consumers.
+        repository.store(published("second", "article-1", now - 5.seconds), 30.seconds)
+        repository.store(published("first", "article-1", now - 10.seconds), 30.seconds)
+        repository.store(published("ahead", "article-2", now + 3600.seconds), 30.seconds)
+
+        assertTrue(secondsUntilScheduled("first") in 15..20, "scheduled_at must be the publish time plus the delay.")
+        assertTrue(secondsUntilScheduled("second") in 20..25, "scheduled_at must be the publish time plus the delay.")
+        assertTrue(
+            secondsUntilScheduled("ahead") in 25..30,
+            "A publish time in the future must not hold a row longer than the delay."
+        )
+        assertEquals(emptyList(), repository.claimPending(10).map { it.idempotencyKey })
+
+        transaction { exec("UPDATE inbox SET scheduled_at = scheduled_at - INTERVAL '60 seconds'") }
+
+        // One aggregate gives one row per claim, and the earlier publish time wins.
+        assertEquals(listOf("first", "ahead"), repository.claimPending(10).map { it.idempotencyKey })
     }
 }

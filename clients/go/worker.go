@@ -75,8 +75,10 @@ func NewInboxWorker(db *sql.DB, options Options) (*InboxWorker, error) {
 
 // Run works until the context is cancelled.
 //
-// A cancellation stops the claiming at once. The handlers that already run keep their grace, and
-// a handler that does not finish inside it is cancelled and its message is abandoned. An
+// A cancellation starts no new claim. A claim already in flight finishes, because a cancelled
+// claim can leave its transaction open on a pooled connection, and the messages it claimed run
+// like the others. The handlers that already run keep their grace, and a handler that does not
+// finish inside it is cancelled and its message is abandoned. An
 // abandoned message is never completed; its lease expires and another worker takes it.
 func (w *InboxWorker) Run(ctx context.Context, handler Handler) error {
 	if handler == nil {
@@ -271,6 +273,14 @@ func (w *InboxWorker) applyFailure(claimed claimedMessage, failure error) error 
 
 func (w *InboxWorker) claim(ctx context.Context) ([]claimedMessage, error) {
 	// The claim runs in a short transaction of its own and commits before any handler starts.
+	//
+	// The claim does not take the caller's context. A shutdown that cancelled it after the server
+	// ran the claim but before the commit made database/sql roll back with the cancelled context,
+	// and go-mssqldb then returned without a rollback on the server. The pool kept that session
+	// with the transaction open and the claimed rows locked. The claim is bounded by the
+	// claim statement's own lock timeout, so the shutdown waits for it, and Run stops after it.
+	ctx = context.WithoutCancel(ctx)
+
 	tx, err := w.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err

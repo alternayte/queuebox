@@ -115,14 +115,14 @@ class PostgresMigratorTest {
     }
 
     @Test
-    fun `baseline 10 records the hand-applied files and applies V11`() {
+    fun `baseline 10 records the hand-applied files and applies the later files`() {
         val dataSource = newDatabase("queuebox_baseline")
         try {
             applyByHand(dataSource, bundledVersions().filter { it.toInt() <= 10 })
 
-            assertEquals(listOf("11"), PostgresMigrator().baseline(dataSource, "10"))
+            assertEquals(bundledVersions().filter { it.toInt() > 10 }, PostgresMigrator().baseline(dataSource, "10"))
             assertTrue(hasColumn(dataSource, "outbox", "sequence"), "V11 must run after the baseline")
-            assertEquals(listOf("10", "11"), historyVersions(dataSource))
+            assertEquals(bundledVersions().filter { it.toInt() >= 10 }, historyVersions(dataSource))
 
             // The database is a normal one now.
             assertEquals(emptyList(), PostgresMigrator().migrate(dataSource, QUEUEBOX_TABLES))
@@ -380,6 +380,173 @@ class PostgresMigratorTest {
                 connection.commit()
             }
             assertTrue(sequenceByTopic().getValue("new") > backfilled.values.max())
+        } finally {
+            DatabaseFactory.close(dataSource)
+        }
+    }
+
+    /**
+     * V12 gives each existing inbox row the latest of its known times, and a second run of the
+     * file changes nothing. See docs/specs/updated-at-cursor.md.
+     */
+    @Test
+    fun `V12 backfills inbox updated_at from the latest known time`() = runBlocking {
+        val databaseName = "queuebox_v12_populated"
+        java.sql.DriverManager.getConnection(container.jdbcUrl, container.username, container.password)
+            .use { connection -> connection.createStatement().use { it.execute("CREATE DATABASE $databaseName") } }
+        val config = DatabaseConfig(
+            url = container.jdbcUrl.substringBeforeLast('/') + "/" + databaseName,
+            username = container.username,
+            password = Secret(container.password),
+            poolSize = 5
+        )
+        val dataSource = DatabaseFactory.create(config)
+        try {
+            Flyway.configure()
+                .dataSource(dataSource)
+                .locations(PostgresMigrator.LOCATION)
+                .baselineOnMigrate(true)
+                .baselineVersion("0")
+                .target("11")
+                .load()
+                .migrate()
+
+            // key, created_at, scheduled_at, claimed_at, processed_at, expected updated_at
+            val rows = listOf(
+                listOf("pending", "2026-01-01 00:01:00", "2026-01-01 00:05:00", null, null, "2026-01-01 00:05:00"),
+                listOf(
+                    "processed",
+                    "2026-01-01 00:01:00",
+                    "2026-01-01 00:01:00",
+                    "2026-01-01 00:02:00",
+                    "2026-01-01 00:03:00",
+                    "2026-01-01 00:03:00"
+                ),
+                listOf("dead", "2026-01-01 00:04:00", "2026-01-01 00:01:00", null, null, "2026-01-01 00:04:00")
+            )
+            dataSource.connection.use { connection ->
+                connection.prepareStatement(
+                    "INSERT INTO inbox (id, source, idempotency_key, payload, state, created_at, scheduled_at, " +
+                        "claimed_at, processed_at) VALUES (gen_random_uuid(), 'src', ?, '{}'::jsonb, ?, ?, ?, ?, ?)"
+                ).use { stmt ->
+                    rows.forEach { row ->
+                        stmt.setString(1, row[0])
+                        stmt.setString(2, row[0])
+                        (1..4).forEach { i -> stmt.setTimestamp(i + 2, row[i]?.let(java.sql.Timestamp::valueOf)) }
+                        stmt.executeUpdate()
+                    }
+                }
+                connection.commit()
+            }
+
+            PostgresMigrator().migrate(dataSource, QUEUEBOX_TABLES)
+
+            fun updatedAtByKey(): Map<String, java.sql.Timestamp> = dataSource.connection.use { connection ->
+                connection.createStatement().use { stmt ->
+                    stmt.executeQuery("SELECT idempotency_key, updated_at FROM inbox").use { rs ->
+                        buildMap { while (rs.next()) put(rs.getString(1), rs.getTimestamp(2)) }
+                    }
+                }
+            }
+            val backfilled = updatedAtByKey()
+            rows.forEach { row ->
+                assertEquals(java.sql.Timestamp.valueOf(row[5]), backfilled.getValue(row[0]!!), "row ${row[0]}")
+            }
+
+            // A second run of the file must keep every value.
+            val sql = requireNotNull(javaClass.getResourceAsStream("/db/postgresql/V12__add_updated_at_cursor.sql"))
+                .bufferedReader().readText()
+            dataSource.connection.use { connection ->
+                connection.createStatement().use { it.execute(sql) }
+                connection.commit()
+            }
+            assertEquals(backfilled, updatedAtByKey())
+        } finally {
+            DatabaseFactory.close(dataSource)
+        }
+    }
+
+    /**
+     * Issue #117. The last ANALYZE saw an empty queue, then a backlog arrived. The pending branch of
+     * the pull claim must still read idx_inbox_pull_pending in claim order. Before V13 the planner
+     * read every pending row through idx_inbox_pending and sorted them.
+     */
+    @Test
+    fun `the pull claim reads its own index in order after a stale analyze`() {
+        val dataSource = newDatabase("queuebox_stale_analyze")
+        try {
+            PostgresMigrator().migrate(dataSource, QUEUEBOX_TABLES)
+            val plan = dataSource.connection.use { connection ->
+                connection.createStatement().use { stmt ->
+                    stmt.execute("ALTER TABLE inbox SET (autovacuum_enabled = false)")
+                    stmt.execute(
+                        "INSERT INTO inbox (source, idempotency_key, payload, state, consumption, processed_at) " +
+                            "SELECT 'orders', 'done-' || g, '{}', 'processed', 'pull', now() " +
+                            "FROM generate_series(1, 20000) AS g"
+                    )
+                    connection.commit()
+                    stmt.execute("ANALYZE inbox")
+                    stmt.execute(
+                        "INSERT INTO inbox (source, idempotency_key, payload, state, consumption) " +
+                            "SELECT 'orders', 'backlog-' || g, '{}', 'pending', 'pull' " +
+                            "FROM generate_series(1, 2000) AS g"
+                    )
+                    connection.commit()
+                    stmt.executeQuery(
+                        """
+                        EXPLAIN (FORMAT TEXT)
+                        SELECT id, aggregate_id, scheduled_at, created_at
+                        FROM inbox
+                        WHERE consumption = 'pull' AND source = 'orders' AND state = 'pending'
+                          AND scheduled_at <= clock_timestamp()
+                        ORDER BY scheduled_at, created_at, id
+                        LIMIT 50
+                        """.trimIndent()
+                    ).use { rs -> buildList { while (rs.next()) add(rs.getString(1)) }.joinToString("\n") }
+                }
+            }
+            assertTrue("idx_inbox_pull_pending" in plan, plan)
+            assertFalse("Sort" in plan, plan)
+        } finally {
+            DatabaseFactory.close(dataSource)
+        }
+    }
+
+    /** Issue #116. V14 sets each autovacuum key that the operator has not set on the table. */
+    @Test
+    fun `V14 keeps an autovacuum value that the operator set`() {
+        val dataSource = newDatabase("queuebox_v14_operator")
+        try {
+            Flyway.configure()
+                .dataSource(dataSource)
+                .locations(PostgresMigrator.LOCATION)
+                .baselineOnMigrate(true)
+                .baselineVersion("0")
+                .target("13")
+                .load()
+                .migrate()
+            dataSource.connection.use { connection ->
+                connection.createStatement().use {
+                    it.execute("ALTER TABLE inbox SET (autovacuum_analyze_scale_factor = 0.02)")
+                }
+                connection.commit()
+            }
+
+            PostgresMigrator().migrate(dataSource, QUEUEBOX_TABLES)
+
+            fun options(table: String): Set<String> = dataSource.connection.use { connection ->
+                connection.prepareStatement("SELECT unnest(reloptions) FROM pg_class WHERE oid = ?::regclass").use {
+                    it.setString(1, table)
+                    it.executeQuery().use { rs -> buildSet { while (rs.next()) add(rs.getString(1)) } }
+                }
+            }
+            val tuned = setOf(
+                "autovacuum_analyze_threshold=1000",
+                "autovacuum_vacuum_scale_factor=0.01",
+                "autovacuum_vacuum_threshold=1000"
+            )
+            assertEquals(tuned + "autovacuum_analyze_scale_factor=0.02", options("inbox"))
+            assertEquals(tuned + "autovacuum_analyze_scale_factor=0.005", options("outbox"))
         } finally {
             DatabaseFactory.close(dataSource)
         }

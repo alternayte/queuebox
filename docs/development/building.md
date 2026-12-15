@@ -119,4 +119,5 @@ while you write code.
 
 A push of a `v*` tag starts `.github/workflows/release.yml`. The workflow builds the image for
 `linux/amd64` and `linux/arm64`, pushes it to GHCR with the exact version, the minor version and
-`latest`, and attaches the bill of materials and the provenance attestation.
+`latest`, attaches the bill of materials to the GitHub release, and pushes the provenance
+attestation to the registry.

@@ -88,14 +88,19 @@ object ErrorSanitizer {
     // "Authorization: Bearer <token>" redacts the token as well.
     private const val QUOTED_VALUE = "\"(?:\\\\.|[^\"\\\\\\n])*\"?|'(?:\\\\.|[^'\\\\\\n])*'?"
 
+    // A braced value is the connection string notation of SQL Server and .NET. It ends at its
+    // closing brace, so a semicolon inside the braces cannot cut the redaction short, and "}}" is
+    // an escaped brace.
+    private const val BRACED_VALUE = "\\{(?:\\}\\}|[^}\\n])*\\}?"
+
     private val schemePrefix: String = "(?:(?:" + AUTH_SCHEMES.joinToString("|") + ")\\s+)?"
 
     private val secretPattern: Regex = Regex(
         "(?i)([A-Za-z0-9_]{0,64}(?:" + SECRET_KEYS.joinToString("|") { keyAlternative(it) } +
             "))\\b\"?\\s*(?:" +
-            ":+\\s*(?:" + QUOTED_VALUE + "|" + schemePrefix + "[^,;}\\]&\\n\"]*)" +
+            ":+\\s*(?:" + QUOTED_VALUE + "|" + BRACED_VALUE + "|" + schemePrefix + "[^,;}\\]&\\n\"]*)" +
             "|" +
-            "=+\\s*(?:" + QUOTED_VALUE + "|" + schemePrefix + "[^\\s,;}\\]&\\n\"]*)" +
+            "=+\\s*(?:" + QUOTED_VALUE + "|" + BRACED_VALUE + "|" + schemePrefix + "[^\\s,;}\\]&\\n\"]*)" +
             ")"
     )
 

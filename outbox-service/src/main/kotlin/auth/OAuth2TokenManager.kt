@@ -82,7 +82,7 @@ class OAuth2TokenManager(
                     append("client_id", config.clientId)
                     append("client_secret", config.clientSecret.reveal())
                     config.scope?.let { append("scope", it) }
-                    config.extraParams.forEach { (k, v) -> append(k, v) }
+                    config.extraParams.forEach { (k, v) -> append(k, v.reveal()) }
                 }
             ).body()
 

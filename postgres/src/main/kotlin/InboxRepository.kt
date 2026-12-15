@@ -36,39 +36,45 @@ class InboxRepository(
         require(!identifier.contains('"')) { "Invalid SQL identifier: '$identifier'" }
         return "\"$identifier\""
     }
-    override suspend fun store(message: InboxMessage): InboxResult = insert(message, "pending")
+    override suspend fun store(message: InboxMessage, initialDelay: Duration): InboxResult =
+        insert(message, "pending", initialDelay)
 
-    override suspend fun storeDead(message: InboxMessage): InboxResult = insert(message, "dead")
+    override suspend fun storeDead(message: InboxMessage): InboxResult = insert(message, "dead", Duration.ZERO)
 
-    private suspend fun insert(message: InboxMessage, initialState: String): InboxResult = joinOrNewTransaction {
-        try {
-            val now = Clock.System.now()
-            val inserted = table.insertIgnore {
-                it[id] = message.id
-                it[messageSrc] = message.source
-                it[idempotencyKey] = message.idempotencyKey
-                it[aggregateId] = message.aggregateId
-                it[eventType] = message.eventType
-                it[payload] = message.payload
-                it[state] = initialState
-                it[createdAt] = now
-                it[correlationId] = message.correlationId
-                it[headers] = HeaderJson.toElement(message.headers)
-                it[consumption] = message.consumption
-                it[scheduledAt] = databaseNow
+    private suspend fun insert(message: InboxMessage, initialState: String, initialDelay: Duration): InboxResult =
+        joinOrNewTransaction {
+            try {
+                val now = Clock.System.now()
+                val inserted = table.insertIgnore {
+                    it[id] = message.id
+                    it[messageSrc] = message.source
+                    it[idempotencyKey] = message.idempotencyKey
+                    it[aggregateId] = message.aggregateId
+                    it[eventType] = message.eventType
+                    it[payload] = message.payload
+                    it[state] = initialState
+                    it[createdAt] = now
+                    it[correlationId] = message.correlationId
+                    it[headers] = HeaderJson.toElement(message.headers)
+                    it[consumption] = message.consumption
+                    // Issue #84. The delay is added to the database clock, which the claims compare
+                    // against. Issue #91: a publish time replaces the database clock when it is
+                    // the earlier of the two.
+                    it[scheduledAt] = scheduledAtExpression(initialDelay, message.publishedAt)
+                    it[updatedAt] = databaseNow
+                }
+
+                if (inserted.insertedCount == 0) {
+                    InboxResult.Duplicate
+                } else {
+                    InboxResult.Stored
+                }
+            } catch (e: Exception) {
+                // Sixth review gate: a driver message carries the JDBC URL, and the reason reaches
+                // a log line. Redact it where it is built, so every consumer is safe.
+                InboxResult.Error(ErrorSanitizer.sanitize(e) ?: "Unknown error")
             }
-
-            if (inserted.insertedCount == 0) {
-                InboxResult.Duplicate
-            } else {
-                InboxResult.Stored
-            }
-        } catch (e: Exception) {
-            // Sixth review gate: a driver message carries the JDBC URL, and the reason reaches
-            // a log line. Redact it where it is built, so every consumer is safe.
-            InboxResult.Error(ErrorSanitizer.sanitize(e) ?: "Unknown error")
         }
-    }
 
     @Suppress("LongMethod")
     override suspend fun claimPending(batchSize: Int, leaseMs: Long): List<InboxMessage> = joinOrNewTransaction {
@@ -93,17 +99,19 @@ class InboxRepository(
             SET $stateCol = 'processing',
                 ${q(columnMapping.claimedAt)} = ?,
                 ${q(columnMapping.claimToken)} = gen_random_uuid(),
-                ${q(columnMapping.leaseExpiresAt)} = clock_timestamp() + INTERVAL '1 millisecond' * $leaseMs
+                ${q(columnMapping.leaseExpiresAt)} = clock_timestamp() + INTERVAL '1 millisecond' * $leaseMs,
+                ${q(columnMapping.updatedAt)} = clock_timestamp()
             FROM (
                 SELECT $idCol AS claim_id
                 FROM $t
                 WHERE $stateCol = 'pending' AND ${q(columnMapping.consumption)} = 'push'
+                  AND ${q(columnMapping.scheduledAt)} <= clock_timestamp()
                   AND ( $aggregateCol IS NULL
                         OR $aggregateCol NOT IN (
                             SELECT DISTINCT $aggregateCol FROM $t
                             WHERE $aggregateCol IS NOT NULL AND $stateCol = 'processing'
                         ) )
-                ORDER BY $createdAtCol ASC
+                ORDER BY ${q(columnMapping.scheduledAt)} ASC, $createdAtCol ASC
                 LIMIT ?
                 FOR UPDATE SKIP LOCKED
             ) AS candidates
@@ -117,7 +125,7 @@ class InboxRepository(
         )}, target.${q(
             columnMapping.claimedAt
         )}, target.${q(columnMapping.claimToken)}, target.${q(columnMapping.leaseExpiresAt)},
-                      target.${q(columnMapping.headers)}
+                      target.${q(columnMapping.headers)}, target.${q(columnMapping.scheduledAt)}
         """.trimIndent()
 
         val now = Clock.System.now()
@@ -145,6 +153,7 @@ class InboxRepository(
             table.update({ table.id inList released.map { it.id } }) {
                 it[state] = "pending"
                 it[claimedAt] = null
+                it[updatedAt] = databaseNow
             }
         }
 
@@ -156,7 +165,9 @@ class InboxRepository(
         val released = mutableListOf<InboxMessage>()
         val seenAggregates = mutableSetOf<String>()
 
-        claimed.sortedBy { it.createdAt }.forEach { message ->
+        // Issue #91. The relay forwards in the order of `scheduled_at`, which holds the publish
+        // time plus the delay for a source that reads it, and the receipt time otherwise.
+        claimed.sortedWith(compareBy({ it.scheduledAt }, { it.createdAt })).forEach { message ->
             val aggregateId = message.aggregateId
             if (aggregateId == null || seenAggregates.add(aggregateId)) {
                 kept.add(message)
@@ -173,6 +184,7 @@ class InboxRepository(
         table.update({ claimFence(id, claimToken) }) {
             it[state] = "processed"
             it[processedAt] = now
+            it[updatedAt] = databaseNow
         } > 0
     }
 
@@ -180,6 +192,7 @@ class InboxRepository(
         table.update({ claimFence(id, claimToken) }) {
             it[state] = "dead"
             it[this.claimedAt] = null
+            it[updatedAt] = databaseNow
         } > 0
     }
 
@@ -199,8 +212,27 @@ class InboxRepository(
         }) {
             it[state] = "pending"
             it[claimedAt] = null
+            it[updatedAt] = databaseNow
         }
     }
+
+    /**
+     * The earlier of the database clock and [publishedAt], plus [delay]. A publish time in the
+     * future must not hold a row longer than the delay. Both values are whole numbers, so they
+     * are safe in the text.
+     */
+    private fun scheduledAtExpression(delay: Duration, publishedAt: Instant?) =
+        object : org.jetbrains.exposed.v1.core.Expression<Instant>() {
+            override fun toQueryBuilder(queryBuilder: org.jetbrains.exposed.v1.core.QueryBuilder) {
+                val base = if (publishedAt == null) {
+                    "clock_timestamp()"
+                } else {
+                    val millis = publishedAt.toEpochMilliseconds()
+                    "LEAST(clock_timestamp(), to_timestamp($millis::double precision / 1000))"
+                }
+                queryBuilder.append("$base + INTERVAL '1 millisecond' * ${delay.inWholeMilliseconds}")
+            }
+        }
 
     private val databaseNow = object : org.jetbrains.exposed.v1.core.Expression<Instant>() {
         override fun toQueryBuilder(queryBuilder: org.jetbrains.exposed.v1.core.QueryBuilder) {
@@ -249,7 +281,7 @@ class InboxRepository(
         return joinOrNewTransaction {
             val ids = table
                 .select(table.id)
-                .where { (table.state eq state) and (table.createdAt less cutoff) }
+                .where { (table.state eq state) and (table.updatedAt less cutoff) }
                 .limit(limit)
                 .map { it[table.id] }
 
@@ -283,7 +315,10 @@ class InboxRepository(
         claimedAt = getTimestamp(columnMapping.claimedAt)?.toInstant()?.let {
             kotlin.time.Instant.fromEpochSeconds(it.epochSecond, it.nano)
         },
-        headers = HeaderJson.decode(getString(columnMapping.headers))
+        headers = HeaderJson.decode(getString(columnMapping.headers)),
+        scheduledAt = getTimestamp(columnMapping.scheduledAt).toInstant().let {
+            kotlin.time.Instant.fromEpochSeconds(it.epochSecond, it.nano)
+        }
     )
 
     private fun stringToMessageState(state: String): MessageState = when (state) {

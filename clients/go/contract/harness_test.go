@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -37,6 +38,8 @@ type harness interface {
 	insertPending(t *testing.T, row pendingRow) string
 	readRow(t *testing.T, id string) (state string, attempt int, lastError *string)
 	readScheduledAt(t *testing.T, id string) time.Time
+	readUpdatedAt(t *testing.T, id string) time.Time
+	readClaimToken(t *testing.T, id string) string
 	stealClaim(t *testing.T, id string)
 	countApplicationRows(t *testing.T, key string) int
 	createMappedSchema(t *testing.T) queuebox.Schema
@@ -151,6 +154,7 @@ func mappedSchema() queuebox.Schema {
 	schema.ClaimToken = "lease_token"
 	schema.Attempt = "tries"
 	schema.Headers = "meta"
+	schema.UpdatedAt = "changed_at"
 
 	return schema
 }
@@ -256,6 +260,26 @@ func (h *postgresHarness) readScheduledAt(t *testing.T, id string) time.Time {
 	return at
 }
 
+func (h *postgresHarness) readUpdatedAt(t *testing.T, id string) time.Time {
+	var at time.Time
+
+	if err := h.pool.QueryRow("SELECT updated_at FROM inbox WHERE id = $1", id).Scan(&at); err != nil {
+		t.Fatalf("the update time did not read: %v", err)
+	}
+
+	return at
+}
+
+func (h *postgresHarness) readClaimToken(t *testing.T, id string) string {
+	var token string
+
+	if err := h.pool.QueryRow("SELECT claim_token::text FROM inbox WHERE id = $1", id).Scan(&token); err != nil {
+		t.Fatalf("the claim token did not read: %v", err)
+	}
+
+	return token
+}
+
 func (h *postgresHarness) stealClaim(t *testing.T, id string) {
 	// A real second worker also takes the row into 'processing'.
 	mustExecArgs(t, h.pool, `
@@ -295,7 +319,8 @@ func (h *postgresHarness) createMappedSchema(t *testing.T) queuebox.Schema {
 			scheduled_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			tries INT NOT NULL DEFAULT 0,
 			last_error TEXT,
-			meta JSONB NOT NULL DEFAULT '{}'
+			meta JSONB NOT NULL DEFAULT '{}',
+			changed_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 		)`)
 
 	return mappedSchema()
@@ -373,9 +398,99 @@ func (h *sqlServerHarness) start(t *testing.T) {
 	mustExec(t, pool, "CREATE TABLE app_orders ([key] NVARCHAR(255) PRIMARY KEY)")
 }
 
+// sqlServerResetLockTimeoutMS bounds the wait of a reset. SQL Server waits on a lock forever by
+// default, so a transaction that an earlier test left open made the reset hang until the Go test
+// timeout. The reset now fails fast and names the session that holds the lock.
+const sqlServerResetLockTimeoutMS = 10000
+
 func (h *sqlServerHarness) reset(t *testing.T) {
-	mustExec(t, h.pool, "DELETE FROM inbox")
-	mustExec(t, h.pool, "DELETE FROM app_orders")
+	t.Helper()
+
+	ctx := context.Background()
+
+	conn, err := h.pool.Conn(ctx)
+	if err != nil {
+		t.Fatalf("the reset connection did not open: %v", err)
+	}
+
+	defer func() {
+		// The setting belongs to the session, and the pool reuses the session.
+		_, _ = conn.ExecContext(ctx, "SET LOCK_TIMEOUT -1")
+		_ = conn.Close()
+	}()
+
+	if _, err := conn.ExecContext(ctx, fmt.Sprintf("SET LOCK_TIMEOUT %d", sqlServerResetLockTimeoutMS)); err != nil {
+		t.Fatalf("the lock timeout did not set: %v", err)
+	}
+
+	for _, statement := range []string{"DELETE FROM inbox", "DELETE FROM app_orders"} {
+		if _, err := conn.ExecContext(ctx, statement); err != nil {
+			t.Fatalf("the reset statement %q failed: %v\npool: %+v\n%s",
+				statement, err, h.pool.Stats(), sqlServerLockHolders(ctx, conn))
+		}
+	}
+}
+
+// sqlServerLockHolders describes every other user session that holds a lock, holds an open
+// transaction or runs a request, so a failed reset names what blocked it.
+func sqlServerLockHolders(ctx context.Context, conn *sql.Conn) string {
+	rows, err := conn.QueryContext(ctx, `
+		SELECT CONCAT(
+			'session=', s.session_id,
+			' status=', s.status,
+			' open_transactions=', s.open_transaction_count,
+			' transaction_begin=', COALESCE((
+				SELECT CONVERT(VARCHAR(30), MIN(a.transaction_begin_time), 126)
+				FROM sys.dm_tran_session_transactions st
+				JOIN sys.dm_tran_active_transactions a ON a.transaction_id = st.transaction_id
+				WHERE st.session_id = s.session_id), '-'),
+			' last_request_start=', CONVERT(VARCHAR(30), s.last_request_start_time, 126),
+			' last_request_end=', CONVERT(VARCHAR(30), s.last_request_end_time, 126),
+			' request=', COALESCE(r.command, '-'),
+			' wait=', COALESCE(r.wait_type, '-'),
+			' blocked_by=', COALESCE(r.blocking_session_id, 0),
+			' granted_locks=', (
+				SELECT COUNT(*) FROM sys.dm_tran_locks l
+				WHERE l.request_session_id = s.session_id AND l.request_status = 'GRANT'
+				  AND l.resource_type <> 'DATABASE'),
+			' last_sql=', REPLACE(REPLACE(COALESCE(q.text, '-'), CHAR(13), ' '), CHAR(10), ' '))
+		FROM sys.dm_exec_sessions s
+		LEFT JOIN sys.dm_exec_requests r ON r.session_id = s.session_id
+		LEFT JOIN sys.dm_exec_connections c ON c.session_id = s.session_id
+		OUTER APPLY sys.dm_exec_sql_text(c.most_recent_sql_handle) q
+		WHERE s.is_user_process = 1
+		  AND s.session_id <> @@SPID
+		  AND (s.open_transaction_count > 0
+		       OR r.session_id IS NOT NULL
+		       OR EXISTS (SELECT 1 FROM sys.dm_tran_locks l
+		                  WHERE l.request_session_id = s.session_id AND l.resource_type <> 'DATABASE'))
+		ORDER BY s.session_id`)
+	if err != nil {
+		return fmt.Sprintf("the lock holders could not be read: %v", err)
+	}
+
+	defer func() { _ = rows.Close() }()
+
+	var lines []string
+
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			return fmt.Sprintf("the lock holders could not be read: %v", err)
+		}
+
+		lines = append(lines, line)
+	}
+
+	if err := rows.Err(); err != nil {
+		return fmt.Sprintf("the lock holders could not be read: %v", err)
+	}
+
+	if len(lines) == 0 {
+		return "no other session holds a lock or an open transaction"
+	}
+
+	return "other sessions:\n" + strings.Join(lines, "\n")
 }
 
 func (h *sqlServerHarness) insertPending(t *testing.T, row pendingRow) string {
@@ -423,6 +538,26 @@ func (h *sqlServerHarness) readScheduledAt(t *testing.T, id string) time.Time {
 	return at
 }
 
+func (h *sqlServerHarness) readUpdatedAt(t *testing.T, id string) time.Time {
+	var at time.Time
+
+	if err := h.pool.QueryRow("SELECT updated_at FROM inbox WHERE id = @p1", id).Scan(&at); err != nil {
+		t.Fatalf("the update time did not read: %v", err)
+	}
+
+	return at
+}
+
+func (h *sqlServerHarness) readClaimToken(t *testing.T, id string) string {
+	var token string
+
+	if err := h.pool.QueryRow("SELECT CONVERT(VARCHAR(36), claim_token) FROM inbox WHERE id = @p1", id).Scan(&token); err != nil {
+		t.Fatalf("the claim token did not read: %v", err)
+	}
+
+	return token
+}
+
 func (h *sqlServerHarness) stealClaim(t *testing.T, id string) {
 	mustExecArgs(t, h.pool, `
 		UPDATE inbox SET state = 'processing', claim_token = NEWID(),
@@ -461,7 +596,8 @@ func (h *sqlServerHarness) createMappedSchema(t *testing.T) queuebox.Schema {
 			scheduled_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
 			tries INT NOT NULL DEFAULT 0,
 			last_error NVARCHAR(MAX),
-			meta NVARCHAR(MAX) NOT NULL DEFAULT '{}'
+			meta NVARCHAR(MAX) NOT NULL DEFAULT '{}',
+			changed_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME()
 		)`)
 
 	return mappedSchema()

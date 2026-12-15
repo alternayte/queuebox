@@ -66,9 +66,11 @@ gates at the end of Phase 2.
 2. **SQL Server aggregate exclusion.** The exclusion runs as its own statement. Inside
    the claim statement the same subquery makes SQL Server return no rows to a second
    concurrent claimer.
-3. **SQL Server lock owner.** `sp_getapplock` uses `Session`, because the driver runs
-   the claim with `@@TRANCOUNT` 0. The release runs in a `finally` block, and the
-   connection pool reset is the second safety net.
+3. **SQL Server lock owner.** `sp_getapplock` used `Session`, because the driver runs
+   the claim with `@@TRANCOUNT` 0, and the release ran in a `finally` block. That release
+   ran before the commit. `7f4f64c` (2026-10-03) replaced this decision: the claim opens
+   the implicit transaction first and takes a `Transaction` lock. See item 1 of "What the
+   gate still owes".
 4. **`claimed_at` column mapping.** `claimedAt` was added to the outbox and inbox
    column mapping, so an adopter with a custom schema can still map every column.
 5. **Inbox `dead` state.** F-002 requires the relay to fail a message to dead. The
@@ -707,31 +709,43 @@ The twelfth pass reported three blocking findings. All three are fixed in the fi
 pass also reported items it confirmed by reading and could NOT reproduce with a failing test. The
 gate rule makes those non-blocking, and they are recorded here because nobody has closed them.
 
-**1. SQL Server aggregate ordering. The strongest open item.**
-`sqlserver/src/main/kotlin/org/nxtspec/SqlServerInboxRepository.kt` releases the session
-application lock in a `finally` block INSIDE the transaction, so the release runs BEFORE the
-commit. A second replica can then take the lock, see no `processing` row for that aggregate, and
-claim a second message of the same aggregate. PostgreSQL uses `pg_advisory_xact_lock`, which holds
-to commit, so PostgreSQL is not affected. `docs/message-flow.md` states the guarantee absolutely,
-for both databases. The reviewer could not build the interleaving without editing production code.
-**Treat the per-aggregate ordering guarantee as unproven on SQL Server until this is settled.**
+**1. SQL Server aggregate ordering. Closed on 2026-10-03 by `7f4f64c`.**
+The twelfth pass found that `SqlServerInboxRepository.kt` released the session application lock
+in a `finally` block INSIDE the transaction, so the release ran BEFORE the commit. A second
+replica could then take the lock, see no `processing` row for that aggregate, and claim a second
+message of the same aggregate. PostgreSQL uses `pg_advisory_xact_lock`, which holds to commit, so
+PostgreSQL was not affected.
 
-**2. Two credential shapes with no sink today.** A JDBC connection string of the form
-`password=my secret;` keeps its tail, because the value pattern stops at whitespace, and
-`DestinationAuthConfig.OAuth2.extraParams` is a plain map that no mask covers. Neither reaches a
-log in the shipped application: the second is blocked by `PublisherRegistry`. A future call site
-would open both.
+`7f4f64c` moved the lock into `withClaimLock` in
+`sqlserver/src/main/kotlin/org/nxtspec/SqlServerClaimLock.kt`. On a connection in manual commit
+mode, the claim opens the implicit transaction and takes the lock with `@LockOwner =
+'Transaction'`, so the commit or the rollback releases it. A connection in auto-commit mode keeps
+a session lock, because each statement there commits when it runs.
 
-**3. Two shipped SQL comments drifted.** `V1__create_outbox.sql` names a `failed` state that no
-repository writes, and `V2__create_inbox.sql` omits `dead`, which `storeDead` writes. A migration
-is immutable once released, so the correction needs a new version rather than an edit.
-`DocumentedStateSetTest` guards the Markdown and not the shipped SQL.
+`SqlServerInboxRepositoryConcurrencyTest` checks the cause: "a second claim waits until the first
+claim commits, then takes the free rows" fails when the lock is released before the commit. The
+interleaving that breaks the per-aggregate guarantee still has no test of its own. The
+guarantee now rests on the same lock-until-commit rule as PostgreSQL.
 
-**4. Two documentation slips.** `docs/getting-started.md` gives a `--profile rabbitmq` command
-without `-f docker-compose.yml`, nine lines after it explains that `-f` is required, so that one
-command starts the development loop. `docs/development/releasing.md` and
-`docs/development/building.md` say the release ATTACHES the provenance attestation; the workflow
-attaches the SBOM and pushes the provenance to the registry.
+**2. Two credential shapes with no sink today. Closed on 2026-12-02.** A JDBC connection string
+of the form `password=my secret;` kept its tail, because the value pattern stopped at whitespace.
+`CredentialMasking` now masks a SQL Server password property up to the next semicolon, or the
+whole braced value, and the server and the three client sanitizers accept a braced value in their
+`key=value` pattern. `clients/redaction-corpus.json` carries both shapes.
+`DestinationAuthConfig.OAuth2.extraParams` is now a `Map<String, Secret>`, so no value prints, and
+each value accepts a `file:` reference. See `docs/specs/status-open-items.md`.
+
+**3. Two shipped SQL comments drifted. Closed on 2026-12-02 by V15.**
+`V1__create_outbox.sql` named a `failed` state that no repository writes, and
+`V2__create_inbox.sql` omitted `dead`, which `storeDead` writes. Both are PostgreSQL column
+comments. `V15__correct_state_comments.sql` sets both comments again, and the SQL Server V15 keeps
+the version numbers equal. `DocumentedStateSetTest` now checks that the latest comment on each
+state column names the documented state set.
+
+**4. Two documentation slips. Closed on 2026-12-02.** `docs/getting-started.md` no longer exists,
+so its `--profile rabbitmq` command went with it. `docs/development/releasing.md` and
+`docs/development/building.md` now say that the release attaches the bill of materials to the
+GitHub release and pushes the provenance attestation to the registry.
 
 **5. The gate never passed.** Twelve passes, every one with a confirmed finding. The rate did not
 reach zero. A thirteenth pass would probably find something, and the honest reading of that is
@@ -811,10 +825,11 @@ released.** The remaining work is the maintainer's, below.
 
 ## Open questions for the maintainer
 
-**1. F-083 is now met, except for a measured coverage figure.** The repository is public, and it
-carries the suggested description and the eleven suggested topics. The build, security, release,
-license and coverage badges resolve. The coverage badge still states the gate that CI enforces
-rather than a measured figure, because the project has adopted no coverage service.
+**1. F-083 is met. Closed on 2026-12-02.** The repository is public, and it carries the suggested
+description and the eleven suggested topics. The build, security, release, license and coverage
+badges resolve. The coverage badge shows the measured line coverage of the aggregated JaCoCo
+report. The `coverage-badge` job of `ci.yml` writes it to the `badges` branch on each push to
+`main`, with no outside service.
 
 **2. F-063 is closed. The release ran and needed no extra permission.** The `packages: write`
 that the job already declared was enough for the GHCR login, so no maintainer grant was needed.
@@ -835,16 +850,12 @@ The database matrix used to run the whole suite once per entry, which starved fi
 runners at the same time and failed different unrelated tests in each. The suite now runs once,
 and the compatibility jobs run the repository tests of one dialect against each older version.
 
-**4. `CODE_OF_CONDUCT.md` carries the GitHub noreply commit address**, which receives no mail. It
-needs a real inbox.
+**4. `CODE_OF_CONDUCT.md` names a working address. Closed on 2026-12-02.** It carried the GitHub
+noreply commit address, which receives no mail. It now names a mail alias that the maintainer
+created for conduct reports.
 
-**5. The breaking changes need a release note, and one of them needs an operator step.**
-`CHANGELOG.md` carries them all under `### Breaking changes`. `retention.inbox.policy: COUNT` now
-fails the startup, the RabbitMQ source default topic changed from `{{ eventType }}` to
-`{{ source }}`, and `outbox.maxAttempts` now reaches the message. None of those had a working
-behaviour before, so no deployment loses one.
-
-The V6 migration is different, and it is the one to put in front of a reader. It is additive, but
-the old timestamp claim fence and the new token fence must never run at the same time, because an
-old worker can complete a row that a new worker owns. Anyone running a pre-release build must stop
-every worker, apply V6 and V7, then start the new workers.
+**5. The breaking changes have a release note, and the V6 operator step is written down.
+Closed.** `CHANGELOG.md` carries the breaking changes under `### Breaking changes`, and its entry
+"The V6 migration needs every old worker stopped first" states the operator step. The upgrade
+guide `site/src/content/docs/how-to/upgrade.mdx` repeats it under "V6: the claim token and the
+lease": stop every old worker, apply V6 and then V7, and start the new workers.

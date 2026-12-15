@@ -21,7 +21,7 @@ rolls your writes back and reports nothing as done.
 |---|---|
 | Framework | .NET 8.0 or later |
 | Database | PostgreSQL, through `Npgsql`, or SQL Server, through `Microsoft.Data.SqlClient` |
-| QueueBox | The V10 schema or later, which adds the inbox `headers` column |
+| QueueBox | The V12 schema or later, which adds the inbox `updated_at` column |
 
 The package itself depends on no database driver. It talks to `System.Data.Common`, so one
 package serves both dialects, and your application brings the driver it already has.
@@ -162,12 +162,43 @@ builder.Services.AddQueueBoxInbox(
     connections: InboxConnections.From(NpgsqlDataSource.Create(paymentsConnectionString)));
 ```
 
-## Entity Framework Core
-
-`QueueBox.Inbox.DependencyInjection` ships `InboxDbContextFactory`, a helper for a handler that
-writes through Entity Framework Core. Build the context on the handler's own transaction:
+A handler often needs services that the container holds, such as a logger or an
+`IServiceScopeFactory`. Those services do not exist while the host registers the worker. Pass a
+factory in place of the handler. The factory runs once, when the host creates the worker, and it
+receives the root provider:
 
 ```csharp
+builder.Services.AddSingleton<OrderHandler>();
+
+builder.Services.AddQueueBoxInbox(
+    "orders",
+    new InboxOptions { Source = "orders" },
+    provider => provider.GetRequiredService<OrderHandler>().HandleAsync);
+```
+
+`OrderHandler.HandleAsync` has the signature of `InboxHandler`. The worker opens no scope. A
+handler that needs a scoped service opens one scope for each message through
+`IServiceScopeFactory`.
+
+## Entity Framework Core
+
+A third package, `QueueBox.Inbox.EntityFrameworkCore`, ships `InboxDbContextFactory`, a helper for
+a handler that writes through Entity Framework Core.
+
+```
+dotnet add package QueueBox.Inbox.EntityFrameworkCore
+```
+
+Versions before 0.5.0 ship the helper inside `QueueBox.Inbox.DependencyInjection`, in the namespace
+`QueueBox.Inbox.DependencyInjection`. From 0.5.0, add this package and change the `using` to
+`QueueBox.Inbox.EntityFrameworkCore`. `QueueBox.Inbox.DependencyInjection` then carries no
+Entity Framework Core dependency.
+
+Build the context on the handler's own transaction:
+
+```csharp
+using QueueBox.Inbox.EntityFrameworkCore;
+
 builder.Services.AddQueueBoxInbox("orders", new InboxOptions { Source = "orders" }, async (message, transaction, token) =>
 {
     await using var context = InboxDbContextFactory.CreateOn(
@@ -202,7 +233,7 @@ InboxDbContextFactory.CreateOn(
 ```
 
 `InboxDbContextFactory` itself references only `Microsoft.EntityFrameworkCore.Relational`, for
-`UseTransaction`. It carries no database provider, so a SQL Server consumer of this package never
+`UseTransaction`. It carries no database provider, so a SQL Server consumer of the package never
 pulls Npgsql, and a PostgreSQL consumer never pulls `Microsoft.Data.SqlClient`. Add whichever
 provider package the `build` delegate above needs.
 

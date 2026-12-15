@@ -37,13 +37,17 @@ jacoco = "0.8.13"
 # nothing to the class path. Raise a floor when the scan reports a newer advisory; never lower one.
 # Most of these arrive through the embedded capture connector, which brings the Kafka Connect
 # runtime with it.
-jacksonFloor = "2.21.4"
+jacksonFloor = "2.21.7"
 nettyFloor = "4.2.17.Final"
 kafkaFloor = "4.1.2"
 jettyFloor = "12.0.36"
 jsonSmartFloor = "2.5.2"
 lz4Floor = "1.8.1"
+# kafka-clients 4.1 moved to the at.yawk.lz4 fork. 1.11.4 fixes CVE-2026-106451.
+yawkLz4Floor = "1.11.4"
 plexusUtilsFloor = "3.6.1"
+# 1.1.10.9 fixes CVE-2026-108106 and CVE-2026-93451.
+snappyFloor = "1.1.10.9"
 
 # Testing
 testcontainers = "1.21.4"

@@ -56,7 +56,7 @@ The relay builds the outbox row from the inbox row:
 - `headers` holds the received headers, plus `x-inbox-id`, `x-source`, `x-idempotency-key` and `X-Correlation-Id`. These four replace a received header of the same name, so a sender cannot set them.
 - `max_attempts` is `inbox.relay.maxAttempts`, or `outbox.maxAttempts` when that is unset.
 
-A template that renders an empty topic sends the message to `dead`. This happens when the template reads `{{ eventType }}` and the message carries no event type. Set `eventTypePath`, or use `{{ source }}` in the template.
+A template that renders an empty topic sends the message to `dead`. This happens when the template reads `{{ eventType }}` and the message carries no event type. Set `eventTypePath` or `eventTypeExpression`, or use `{{ source }}` in the template.
 
 The relay holds one message of an aggregate in flight at a time, across every push source together. It forwards the messages of one aggregate in the order of `created_at`. A row with no aggregate identifier takes part in no ordering.
 
@@ -94,6 +94,8 @@ sources:
 Rows that existed before a source changed to `pull` stay push rows.
 
 `aggregateIdPath` sets the unit of order. A pull claim holds one message in state `processing` per source and aggregate identifier. The rule holds across every worker of that source. Two sources do not block each other, so a message of aggregate `A` on `orders` can run beside a message of aggregate `A` on `payments`.
+
+Set `initialDelay`, for example `30s`, when a handler must not read a message at once. QueueBox holds the row, so the handler does not wait and no claim is in use. [Hold a message before a handler reads it](/how-to/bridge-a-broker/#hold-a-message-before-a-handler-reads-it) shows the source.
 
 ## Run a pull worker
 
@@ -190,6 +192,19 @@ await worker.RunAsync(async (message, transaction, cancellationToken) =>
 
 Throw to fail the message. Cancel the token that you pass to `RunAsync` to stop the worker. `QueueBox.Inbox.DependencyInjection` runs a worker as an `IHostedService` through `AddQueueBoxInbox`.
 
+A handler that needs services of the container takes them through a factory. The factory receives the root provider and runs once, when the host creates the worker. This overload needs version 0.4.0 of the package.
+
+```csharp
+builder.Services.AddSingleton<OrderHandler>();
+
+builder.Services.AddQueueBoxInbox(
+    "orders",
+    new InboxOptions { Source = "orders" },
+    provider => provider.GetRequiredService<OrderHandler>().HandleAsync);
+```
+
+The worker opens no scope. A handler that needs a scoped service opens one scope for each message through `IServiceScopeFactory`.
+
 </TabItem>
 </Tabs>
 
@@ -280,6 +295,75 @@ PostgreSQL has neither limit. Its claim uses `SKIP LOCKED`, so workers on one so
 - Run the completion in the transaction of the business writes. If it changes no row, roll the whole transaction back.
 - On SQL Server, treat Msg 51000 as a temporary failure. Wait before the next claim.
 
+## Route and fan out in one worker
+
+A worker takes one handler. That handler can send each message to the right code, or to several pieces of code. The examples use C#. A Go or TypeScript handler takes the same shape, because each library also takes one handler function.
+
+### Send each event type to its own handler
+
+Switch on the event type of the message:
+
+```csharp
+public sealed class ArticleInbox(EditorAssigned assigned, EditorRevoked revoked)
+{
+    public Task HandleAsync(InboxMessage message, DbTransaction transaction, CancellationToken token) =>
+        message.EventType switch
+        {
+            "Editor.Assigned" => assigned.HandleAsync(message, transaction, token),
+            "Editor.Revoked" => revoked.HandleAsync(message, transaction, token),
+            _ => throw new InvalidOperationException($"No handler for '{message.EventType}'."),
+        };
+}
+```
+
+Decide what an unknown event type does. A throw retries the message and then dead-letters it, so a missing handler shows up. A return completes the message and drops it.
+
+One source with a dispatcher keeps the order of one aggregate across every event type. One source for each event type loses that order.
+
+### Run several handlers on one message
+
+Register each handler, and run them in a loop:
+
+```csharp
+public interface IArticleHandler
+{
+    Task HandleAsync(InboxMessage message, DbTransaction transaction, CancellationToken token);
+}
+
+public sealed class ArticleInbox(IEnumerable<IArticleHandler> handlers)
+{
+    public async Task HandleAsync(InboxMessage message, DbTransaction transaction, CancellationToken token)
+    {
+        foreach (var handler in handlers)
+        {
+            await handler.HandleAsync(message, transaction, token);
+        }
+    }
+}
+```
+
+```csharp
+builder.Services.AddSingleton<IArticleHandler, UpdateSearchIndex>();
+builder.Services.AddSingleton<IArticleHandler, NotifyEditor>();
+builder.Services.AddSingleton<ArticleInbox>();
+
+builder.Services.AddQueueBoxInbox(
+    "articles",
+    new InboxOptions { Source = "articles" },
+    provider => provider.GetRequiredService<ArticleInbox>().HandleAsync);
+```
+
+Every handler writes in the one message transaction:
+
+- The database writes of every handler commit with the completion, or none of them does.
+- A throw in one handler rolls back the writes of all of them, and the message retries. A database write therefore never happens twice.
+- A call to another system, such as an email or an HTTP request, does not roll back. It repeats on each retry. Make it safe to repeat, or write an outbox row in the transaction and let QueueBox deliver it.
+- A handler that keeps failing holds back the others until the message succeeds or goes dead.
+
+This loop does the work of a MediatR `Publish` in the inbox path, with one transaction for every handler in place of one transaction for each.
+
+When the handlers are independent, and one must not hold back the others, give each handler its own source. On RabbitMQ, bind one queue for each handler to the exchange, and configure each queue as a source with its own worker. Each handler then retries and dead-letters on its own, but the handlers no longer commit together.
+
 ## Write an idempotent handler
 
 Delivery is at least once on both paths. A lease can expire while a handler runs, and a worker can stop after its work but before the commit. The message then runs again. Write every handler so that a second run changes nothing.
@@ -293,7 +377,7 @@ Delivery is at least once on both paths. A lease can expire while a handler runs
 
 The identity of a message is `(source, idempotency_key)`. Two sources can send the same event ID for two different events, so always include the source.
 
-In C#, an Entity Framework Core context opens its own connection by default. Build the context on the handler transaction with `InboxDbContextFactory.CreateOn` from `QueueBox.Inbox.DependencyInjection`. A context on a second connection commits on its own, and a later failure then repeats a write that already exists.
+In C#, an Entity Framework Core context opens its own connection by default. Build the context on the handler transaction with `InboxDbContextFactory.CreateOn` from `QueueBox.Inbox.EntityFrameworkCore`. A context on a second connection commits on its own, and a later failure then repeats a write that already exists.
 
 ### At a push destination
 
