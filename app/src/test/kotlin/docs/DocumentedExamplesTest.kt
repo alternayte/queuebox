@@ -11,8 +11,8 @@ import kotlin.test.Test
 import kotlin.test.assertTrue
 
 /**
- * Section 10 of `hardening-doc.md` makes this test mandatory. Item 8 of the whole-effort
- * definition of done makes every documented YAML example loadable.
+ * The hardening review, `docs/hardening.md`, makes this test mandatory: every documented YAML
+ * example must load.
  *
  * Phase 6 moved four large documents out of `README.md`. The move was mechanical, so the claims
  * that the code contradicts moved with them. This test reads the code, not a second copy of the
@@ -31,15 +31,12 @@ class DocumentedExamplesTest {
     private val repositoryRoot = File("..").canonicalFile
 
     /**
-     * `docs/build/` holds the dated plan of each phase. A plan records the state of the code on
-     * the day of the plan, so it is a historical record and not the manual. The checks that read
-     * the code therefore skip it. The link check still covers it.
-     *
      * `docs/specs/` holds the design of each feature, written before the code. A spec names wrong
      * input on purpose, such as the misspelled variable that the strict configuration refuses, so
-     * the checks that read the code skip it as well.
+     * it is a historical record and not the manual. The checks that read the code therefore skip
+     * it. The link check still covers it.
      */
-    private fun isHistoricalRecord(file: File) = listOf("build", "specs").any { directory ->
+    private fun isHistoricalRecord(file: File) = listOf("specs").any { directory ->
         file.canonicalPath.contains("${File.separator}docs${File.separator}$directory${File.separator}")
     }
 

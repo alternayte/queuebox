@@ -63,7 +63,7 @@ object ConfigLoader {
      * The source is a map, not `EnvironmentVariablesPropertySource`. That source binds a path
      * segment on a double underscore, so `QUEUEBOX_DATABASE_URL` set nothing and failed in
      * silence. `EnvConfigLoader.envKeyToYamlPath` holds the convention that this project
-     * documents, that finding F-073 of `hardening-doc.md` names, and that every validation error
+     * documents, that finding F-073 of `docs/hardening.md` covers, and that every validation error
      * message prints through `EnvConfigLoader.yamlPathToEnvKey`. This source makes that one
      * convention the convention that works.
      */

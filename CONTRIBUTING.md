@@ -95,7 +95,8 @@ Further rules.
 1. Follow the official Kotlin coding conventions. `.editorconfig` holds the settings that ktlint
    reads.
 2. Write a public name in English, and give it one meaning.
-3. Add no new `println`. Use the SLF4J logger. See finding F-046 in `hardening-doc.md`.
+3. Add no new `println`. Use the SLF4J logger. See finding F-046 in
+   [docs/hardening.md](docs/hardening.md).
 4. Log no credential and no full request body. Redact the value first.
 5. Add a test for every behaviour change. Write the test before the code where that is possible.
 

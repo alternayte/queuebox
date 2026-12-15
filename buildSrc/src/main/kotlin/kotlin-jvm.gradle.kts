@@ -106,7 +106,7 @@ tasks.jacocoTestCoverageVerification {
     classDirectories.setFrom(coveredClassDirectories())
 
     violationRules {
-        // Per-module line coverage. Decision 3 of section 2A of hardening-doc.md sets it.
+        // Per-module line coverage. Finding F-069 of docs/hardening.md sets the floor.
         rule {
             limit {
                 counter = "LINE"
