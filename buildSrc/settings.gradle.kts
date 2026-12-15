@@ -24,9 +24,11 @@ dependencyResolutionManagement {
         maven("https://maven-central.storage-download.googleapis.com/maven2/") {
             content { excludeModuleByRegex(".*", ".*\\.gradle\\.plugin") }
         }
-        mavenCentral()
-        // F-066: the ktlint Gradle plugin publishes only to the Gradle Plugin Portal.
+        // F-066: the ktlint Gradle plugin publishes only to the Gradle Plugin Portal. The portal
+        // comes before Maven Central, because the mirror misses that plugin and a 429 from Maven
+        // Central fails the resolution before Gradle asks the next repository.
         gradlePluginPortal()
+        mavenCentral()
     }
 
     // Reuse the version catalog from the main build.

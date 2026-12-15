@@ -51,6 +51,10 @@ change.
   overrides the settings, so the build still met `429 Too Many Requests`. The modules no longer
   declare repositories, and the settings set `FAIL_ON_PROJECT_REPOS`, so a new block fails the
   build.
+- **The build logic asks the Gradle Plugin Portal before Maven Central.** The ktlint Gradle plugin
+  exists only on the portal, so the mirror missed it and Gradle asked Maven Central next. A `429`
+  from Maven Central failed the resolution before Gradle reached the portal, and the Docker build
+  failed. The portal now comes first in `buildSrc/settings.gradle.kts`.
 
 ### Changed
 
