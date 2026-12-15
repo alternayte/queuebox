@@ -1,0 +1,32 @@
+# The QueueBox configuration of the crash recovery example.
+#
+# The claim timeout is 5 seconds instead of the default 300, so a claim that the killed process
+# leaves behind returns to pending within seconds. Production keeps it above the slowest publish.
+
+server:
+  httpPort: 8080
+
+database:
+  poolSize: 10
+
+outbox:
+  pollIntervalMs: 100
+  batchSize: 100
+  concurrency: 8
+  retryBaseDelayMs: 500
+  maxAttempts: 10
+  claimTimeoutMs: 5000
+
+inbox:
+  basePath: /inbox
+
+destinations:
+  orders-service:
+    type: http
+    baseUrl: http://receiver:8080
+    path: /webhook
+    timeoutMs: 2000
+
+routes:
+  - topicPattern: "order.*"
+    destination: orders-service

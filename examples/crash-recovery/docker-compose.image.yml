@@ -1,0 +1,84 @@
+# The crash recovery example on the published image. No checkout and no build.
+#
+# Download this file, the configuration and the script beside it, then run the script:
+#
+#   curl -O https://raw.githubusercontent.com/alternayte/queuebox/main/examples/crash-recovery/docker-compose.image.yml
+#   curl -O https://raw.githubusercontent.com/alternayte/queuebox/main/examples/crash-recovery/queuebox.yml
+#   curl -O https://raw.githubusercontent.com/alternayte/queuebox/main/examples/crash-recovery/smoke-test.sh
+#   chmod +x smoke-test.sh && ./smoke-test.sh docker-compose.image.yml
+#
+# `docker-compose.yml` beside this file builds the image from the source tree instead. A
+# contributor uses that file, and CI runs `smoke-test.sh` with it.
+#
+# The image tag is pinned. The registry moves on its own, so a release updates the tag here; see
+# docs/development/releasing.md.
+services:
+  queuebox:
+    image: ghcr.io/alternayte/queuebox:0.9.3
+    volumes:
+      - ./queuebox.yml:/etc/queuebox/queuebox.yml:ro
+    environment:
+      - QUEUEBOX_DATABASE_URL=jdbc:postgresql://postgres:5432/queuebox
+      - QUEUEBOX_DATABASE_USERNAME=queuebox
+      - QUEUEBOX_DATABASE_PASSWORD=queuebox
+      - QUEUEBOX_CONFIG_FILE=/etc/queuebox/queuebox.yml
+    depends_on:
+      postgres:
+        condition: service_healthy
+      receiver:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8080/health"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: queuebox
+      POSTGRES_USER: queuebox
+      POSTGRES_PASSWORD: queuebox
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U queuebox"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  receiver:
+    # The destination. It records each delivery when the request arrives and answers after
+    # DELAY_MS, so a kill inside that window leaves a message that arrived but was never marked
+    # sent. GET /stats prints "deliveries unique-message-ids", and GET /orders prints each order id
+    # it received, once. Node ships in the base image, so the example pulls nothing else.
+    image: node:22
+    environment:
+      - DELAY_MS=${DELAY_MS:-50}
+    command:
+      - node
+      - -e
+      - |
+        const delayMs = Number(process.env.DELAY_MS);
+        let deliveries = 0;
+        const messageIds = new Set();
+        const orderIds = new Set();
+        require("http").createServer((req, res) => {
+          if (req.method === "GET" && req.url === "/stats") {
+            res.end(deliveries + " " + messageIds.size + "\n");
+            return;
+          }
+          if (req.method === "GET" && req.url === "/orders") {
+            res.end([...orderIds].map((id) => id + "\n").join(""));
+            return;
+          }
+          let body = "";
+          req.on("data", (chunk) => { body += chunk; });
+          req.on("end", () => {
+            deliveries += 1;
+            messageIds.add(req.headers["x-message-id"]);
+            try { orderIds.add(JSON.parse(body).orderId); } catch (e) { console.log("bad body " + body); }
+            setTimeout(() => {
+              res.writeHead(200, { "Content-Type": "application/json" });
+              res.end("{\"received\":true}");
+            }, delayMs);
+          });
+        }).listen(8080, () => console.log("receiver listening on 8080"));
