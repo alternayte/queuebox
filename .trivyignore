@@ -12,4 +12,4 @@
 # resolves `com.microsoft.sqlserver:mssql-jdbc:12.8.2.jre11`, which IS the fixed release, and
 # the dependency scan of the bill of materials reports nothing for it. Rule 4 does not apply:
 # there is no upgrade to make. Remove this line when the scanner compares the qualifier.
-CVE-2025-59250  # mssql-jdbc 12.8.2.jre11 is the fixed release. Reviewed 2026-09-06. Recheck 2026-12-06.
+CVE-2025-59250  # mssql-jdbc 12.8.2.jre11 is the fixed release. Reviewed 2026-12-15. Recheck 2027-03-15.
