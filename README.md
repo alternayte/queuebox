@@ -4,7 +4,7 @@
 [![security](https://github.com/alternayte/queuebox/actions/workflows/security.yml/badge.svg)](https://github.com/alternayte/queuebox/actions/workflows/security.yml)
 [![release](https://img.shields.io/github/v/tag/alternayte/queuebox?label=release&sort=semver)](https://github.com/alternayte/queuebox/releases)
 [![license](https://img.shields.io/github/license/alternayte/queuebox)](LICENSE)
-[![coverage](https://img.shields.io/badge/coverage-80%25%20line%2C%2070%25%20branch-informational)](TESTING.md)
+[![coverage](https://raw.githubusercontent.com/alternayte/queuebox/badges/jacoco.svg)](TESTING.md)
 
 QueueBox implements the transactional outbox and the idempotent inbox for you. Your application
 writes a row and reads a row. QueueBox handles the delivery, the retries, the deduplication, and
@@ -25,14 +25,34 @@ deduplication check again. QueueBox is that code, written once.
 
 ## Quick start
 
-You need Docker. The stack starts PostgreSQL and QueueBox.
+You need Docker. These commands run the published image against a PostgreSQL container. There is
+no checkout and no build.
 
 ```bash
-git clone https://github.com/AlterNayte/queuebox.git
-cd queuebox
-docker compose -f docker-compose.yml --env-file .env.example up -d --build
+docker network create qbnet
+
+docker run -d --name qb-pg --network qbnet \
+  -e POSTGRES_DB=queuebox -e POSTGRES_USER=queuebox -e POSTGRES_PASSWORD=queuebox \
+  postgres:16-alpine
+
+curl -O https://raw.githubusercontent.com/alternayte/queuebox/main/examples/queuebox.yml
+
+docker run -d --name queuebox --network qbnet -p 8080:8080 \
+  -e QUEUEBOX_DATABASE_URL=jdbc:postgresql://qb-pg:5432/queuebox \
+  -e QUEUEBOX_DATABASE_USERNAME=queuebox \
+  -e QUEUEBOX_DATABASE_PASSWORD=queuebox \
+  -v "$PWD/queuebox.yml:/etc/queuebox/queuebox.yml:ro" \
+  ghcr.io/alternayte/queuebox:0.9.2
+
 curl http://localhost:8080/health
 ```
+
+The third command downloads [examples/queuebox.yml](examples/queuebox.yml) as `queuebox.yml`, and
+the fourth mounts it at `/etc/queuebox/queuebox.yml`. QueueBox needs that file: a destination, a
+route and a source are nested structures, so an environment variable cannot carry them.
+
+A ready instance answers `200` with a body that starts with `{"status":"healthy"`. The first start
+applies the migrations, so send the request again if `curl` cannot connect yet.
 
 Send a message to the example inbox source.
 
@@ -45,16 +65,33 @@ curl -X POST http://localhost:8080/inbox/stripe \
 The first request answers `202 Accepted`. The same request again answers `200 OK` with
 `{"status":"duplicate"}`.
 
-`docker-compose.yml` mounts [examples/queuebox.yml](examples/queuebox.yml) at
-`/etc/queuebox/queuebox.yml`. Edit that file and restart the container. You do not rebuild.
+Edit `queuebox.yml` and run `docker restart queuebox`. You do not rebuild.
 
-The database credentials come from [.env.example](.env.example), which the Compose file names in
-its `env_file` block. `--env-file .env.example` is therefore optional above, and the command works
-without it. Copy `.env.example` to your own file and point `env_file` at it for a real
-deployment.
+These two containers run no destination, so QueueBox retries the delivery of the accepted message
+and then marks it dead. To watch a delivery arrive, start the stack that
+[docker-compose.image.yml](docker-compose.image.yml) describes. It runs the same image with
+PostgreSQL and an HTTP receiver.
 
-[docs/getting-started.md](docs/getting-started.md) holds the full walkthrough, and
-[docs/integration.md](docs/integration.md) holds the contract your application writes against.
+`0.9.0` is the current release. Pin a version rather than `latest`;
+[the deploy page](https://queuebox-docs.pages.dev/operations/deploy/) holds the tag list and the
+production setup.
+
+Remove the containers and the network when you finish:
+
+```bash
+docker rm -f queuebox qb-pg
+docker network rm qbnet
+```
+
+[Deliver your first message](https://queuebox-docs.pages.dev/tutorials/first-outbox-message/) holds the full walkthrough, and
+[Write outbox rows](https://queuebox-docs.pages.dev/how-to/write-outbox-rows/) holds the contract your application writes against.
+
+## Client libraries
+
+Your application talks to QueueBox over HTTP, so no library is required. A pull inbox source is the exception: a worker claims a row, runs your handler
+inside a transaction, and then completes, retries or dead-letters it. Install `go get github.com/alternayte/queuebox/clients/go`, `npm install @alternayte/queuebox-inbox`
+or `dotnet add package QueueBox.Inbox`, with `QueueBox.Inbox.DependencyInjection` and `QueueBox.Inbox.EntityFrameworkCore` beside the C# client.
+[Pull clients](https://queuebox-docs.pages.dev/reference/pull-clients/) holds every setting, and [Consume the inbox](https://queuebox-docs.pages.dev/how-to/consume-the-inbox/) shows a worker from start to end.
 
 ## Guarantees
 
@@ -66,11 +103,13 @@ destination must be idempotent. QueueBox sends the message identifier in the `X-
 so that a receiver can deduplicate.
 Proved by `HttpPublisherTest` and `E2EOutboxFlowTest`.
 
-**Ordering holds for one aggregate, and only while concurrency is one.** QueueBox claims the
-oldest scheduled message first. Concurrency inside a batch removes ordering between messages,
-because two workers publish at the same time. Do not rely on ordering across aggregates.
-Proved by `OutboxRepositoryConcurrencyTest.claimBatch returns the oldest scheduled messages in
-order`.
+**Ordering holds for one key, at any concurrency.** The outbox delivers the rows that share a
+non-empty `key` in insert order, one row of a key at a time. A row that waits for a retry holds back
+the later rows of its key, and a dead row releases its key. Rows with an empty `key` and rows of
+different keys have no order. See [ordering](https://queuebox-docs.pages.dev/concepts/ordering/#order-and-the-key).
+Proved by `OrderingGuaranteeTest.the outbox delivers the rows of one key in insert order at any
+concurrency`, `OutboxKeyOrderTest.concurrent claimers deliver each key in insert order` and
+`SqlServerOutboxKeyOrderTest.concurrent claimers deliver each key in insert order`.
 
 **A crash can produce a duplicate delivery.** A claimed message that no worker completes returns to
 `pending` after the claim timeout. A replacement worker then delivers that message. If the process
@@ -81,13 +120,15 @@ crashed replica left in processing` for the delivery that follows it. The duplic
 consequence of that second delivery.
 
 **The inbox deduplicates on `(source, idempotency_key)`.** The deduplication window is the
-retention period, because retention deletes the first row. A retention period shorter than the
+retention period after the last state change of the first row, because retention measures age from
+`updated_at` and then deletes the row. A retention period shorter than the
 retry window of the source therefore reopens duplicates. Set retention longer than that window. No
 test proves that reopening, so treat the last two sentences as a design note, not as a tested
 promise.
 Proved by `E2EInboxFlowTest.should detect duplicate when same webhook sent twice` for the
-deduplication, and by `RetentionSemanticsTest.inbox age uses created_at, which is the receipt time`
-for the age that retention measures.
+deduplication, and by
+`RetentionSemanticsTest.inbox age uses updated_at, which is the last state change` for the age
+that retention measures.
 
 **A transform error follows the strategy you configure.** `fail` sends the message to the retry
 path. `skip` keeps the original payload and continues. `dead` moves the message to the dead-letter
@@ -101,22 +142,20 @@ each outcome.
 
 ## Documentation
 
-| Document | What it holds |
-|----------|---------------|
-| [docs/getting-started.md](docs/getting-started.md) | The full quick start, the HTTP API, and the usage patterns. |
-| [docs/integration.md](docs/integration.md) | The outbox insert contract. Read this before you write code. |
-| [docs/configuration.md](docs/configuration.md) | The full configuration reference and the database support. |
-| [docs/architecture.md](docs/architecture.md) | The module graph, the message lifecycle, and the state diagrams. |
-| [docs/message-flow.md](docs/message-flow.md) | The message flow, the inbox relay, aggregate ordering, and the schema. |
-| [docs/delivery-semantics.md](docs/delivery-semantics.md) | Push and pull sources, message identity, the HTTP contract, and retention. |
-| [docs/capture.md](docs/capture.md) | Change data capture: setup, state, recovery, and failover. |
-| [docs/transforms.md](docs/transforms.md) | The JSONata transforms and the routing key templates. |
-| [docs/authentication.md](docs/authentication.md) | The authentication of a destination and of a source. |
-| [docs/operations/runbook.md](docs/operations/runbook.md) | The operations runbook. |
-| [docs/operations/metrics.md](docs/operations/metrics.md) | Every metric that `/metrics` exposes. |
-| [docs/operations/dead-letter.md](docs/operations/dead-letter.md) | How to inspect and replay a dead message. |
-| [docs/operations/security.md](docs/operations/security.md) | The deployment hardening notes. |
+The docs live at **[queuebox-docs.pages.dev](https://queuebox-docs.pages.dev)**: tutorials, how-to guides, concepts, the
+configuration reference and the operations runbook.
+
+- Coding agents read [`/llms.txt`](https://queuebox-docs.pages.dev/llms.txt) or [`/llms-full.txt`](https://queuebox-docs.pages.dev/llms-full.txt), and
+  every page is also Markdown at its URL plus `.md`.
+- The QueueBox agent skill lives in [skills/queuebox](skills/queuebox/SKILL.md). Install it with
+  `npx skills add alternayte/queuebox`, or in Claude Code with
+  `/plugin marketplace add alternayte/queuebox` and `/plugin install queuebox@queuebox`.
+  [Use QueueBox with coding agents](https://queuebox-docs.pages.dev/how-to/use-coding-agents/) holds the detail.
+
+| In this repository | What it holds |
+|--------------------|---------------|
 | [docs/adr/](docs/adr) | The architecture decision records. |
+| [docs/development/](docs/development) | Building, migrations and releasing QueueBox itself. |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | How to build, test and submit a change. |
 | [TESTING.md](TESTING.md) | The test strategy and the coverage gates. |
 | [CHANGELOG.md](CHANGELOG.md) | What changed in each release. |
@@ -124,7 +163,8 @@ each outcome.
 ## Database support
 
 QueueBox runs on PostgreSQL and on SQL Server.
-[docs/configuration.md](docs/configuration.md) holds the supported versions and the column mapping.
+[The deploy page](https://queuebox-docs.pages.dev/operations/deploy/) holds the supported versions, and
+[Use custom tables](https://queuebox-docs.pages.dev/how-to/use-custom-tables/) holds the column mapping.
 
 ## Roadmap
 
@@ -133,12 +173,10 @@ date.
 
 | Feature | Target | Note |
 |---------|--------|------|
-| OpenTelemetry tracing | 1.1 | 1.0 correlates a message with the `X-Correlation-Id` header, the `correlation_id` column, and the `correlationId` field of every log line. See [docs/operations/runbook.md](docs/operations/runbook.md). |
-| Message replay from the dead-letter state | 1.1 | 1.0 documents the SQL. See [docs/operations/dead-letter.md](docs/operations/dead-letter.md). |
-| Kafka destination | 1.2 | |
+| OpenTelemetry tracing | 1.1 | 1.0 correlates a message with the `X-Correlation-Id` header, the `correlation_id` column, and the `correlationId` field of every log line. See [the runbook](https://queuebox-docs.pages.dev/operations/runbook/). |
 | Rate limit per destination | 1.2 | 1.0 rate limits an inbox source. |
 | Admin user interface | not scheduled | |
-| Kubernetes Helm chart | not scheduled | The deployment examples in [docs/operations/security.md](docs/operations/security.md) cover the same ground. |
+| Kubernetes Helm chart | not scheduled | The Kubernetes section of [the deploy page](https://queuebox-docs.pages.dev/operations/deploy/#kubernetes) covers the same ground. |
 
 A row with a version number is work that a maintainer intends to do. A row that says
 "not scheduled" is work that nobody has committed to. Do not plan a deployment around a row of the

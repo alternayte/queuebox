@@ -9,6 +9,407 @@ the configuration schema and for the database schema.
 
 ## [Unreleased]
 
+### Security
+
+- **Every OAuth2 `extraParams` value is a secret.** A token endpoint can take a credential in an
+  extra field, such as `client_assertion`, and a printed configuration showed every value. Each
+  value now prints as a mask and accepts a `file:` reference. The YAML form and the environment
+  variables do not change.
+- **A braced connection string value no longer prints in part.** The error sanitizer ended a
+  `key=value` value at the first semicolon, so `password={a;b}` printed `b}`. The sanitizer now
+  reads a braced value to its closing brace. The clients ship the same fix in Go 0.4.2,
+  TypeScript 0.4.1 and C# 0.6.1.
+
+### Fixed
+
+- **A SQL Server password with a space no longer prints in part.** The log mask ended a password
+  property at whitespace, so `password=my secret;` printed `secret`. In a SQL Server JDBC string a
+  property now masks up to the next semicolon, or the whole braced value.
+
+- **The PostgreSQL state column comments name the real states.** The V1 comment on
+  `outbox.state` named a `failed` state that no code writes, and the V2 comment on `inbox.state`
+  left out `dead`. Migration V15 sets both comments again. It changes no data and no schema
+  object, and it does nothing on SQL Server.
+
+- **Every module resolves through the Maven Central mirror.** The 0.9.2 mirror reached the
+  settings only. Nine modules declared `mavenCentral()` in their own build file, and that block
+  overrides the settings, so the build still met `429 Too Many Requests`. The modules no longer
+  declare repositories, and the settings set `FAIL_ON_PROJECT_REPOS`, so a new block fails the
+  build.
+
+## Client libraries: Go 0.4.2, TypeScript 0.4.1, C# 0.6.1 — 2026-12-02
+
+The tags `clients/go/v0.4.2`, `typescript-v0.4.1` and `csharp-v0.6.1` ship the three clients. The
+server image stays at 0.9.2. The clients need no schema change.
+
+### Security
+
+- **A braced connection string value no longer prints in part.** The error sanitizer ended a
+  `key=value` value at the first semicolon, so `password={a;b}` printed `b}`. Each client now
+  reads a braced value to its closing brace, with `}}` as an escaped brace.
+- **A SQL Server password with a space or a semicolon no longer prints in part.** Each client
+  masks a `;password=` property (also `pwd`, `secret` and `token`) up to the next semicolon, or
+  the whole braced value, as the server does. `clients/redaction-corpus.json` carries both cases,
+  so the server and the three clients prove the same result.
+
+## Client libraries: Go 0.4.1 — 2026-12-02
+
+The tag `clients/go/v0.4.1` ships the Go module. The server image stays at 0.9.2. The TypeScript
+client and the C# client did not change and stay at 0.4.0 and 0.6.0.
+
+### Fixed
+
+- **The Go client no longer leaves a SQL Server transaction open when it stops.** `Run` cancelled
+  the claim with the caller's context. When the cancellation landed after the server ran the
+  claim but before the commit, `database/sql` rolled back with the cancelled context, and
+  go-mssqldb returned without a rollback on the server. The pool kept the session with the
+  transaction open and the claimed rows locked, so every later statement on those rows waited.
+  An application that stops a worker and keeps its pool met this lock. The claim now runs
+  without the caller's cancellation, as the handler transaction already does, and `Run` stops
+  after it. The contract suite hung on this lock in CI.
+
+## [0.9.2] — 2026-11-26
+
+This release ships the server image as `v0.9.2`. It has no migration and no configuration change.
+The pull clients do not change.
+
+### Security
+
+- **The image moves to a newer Temurin base.** The pinned Temurin base carried CVE-2026-109908
+  in libfontenc 1.1.9-r0. The new digest ships libfontenc 1.1.10-r0.
+
+### Fixed
+
+- **The build resolves dependencies through a Maven Central mirror first.** Maven Central
+  answered GitHub runners with `429 Too Many Requests`, so a different CI job failed most days.
+  Both settings files now list Google's mirror of Maven Central before Maven Central.
+  Plugin marker modules still come from the Gradle Plugin Portal, because the mirror serves
+  different marker POMs. `gradle/verification-metadata.xml` checks every artifact, whatever the
+  host.
+
+## [0.9.1] — 2026-11-10
+
+This release ships the server image as `v0.9.1`, with migrations V13 and V14. Both change
+PostgreSQL only. The pull clients do not change.
+
+### Security
+
+- **snappy-java 1.1.10.9.** The Kafka client brought snappy-java 1.1.10.7, which carries
+  CVE-2026-108106 and CVE-2026-93451. A security floor in `gradle/libs.versions.toml` raises it.
+- **The image upgrades brotli-libs, musl and zlib.** The pinned Temurin base carried
+  CVE-2026-111497 (brotli-libs), CVE-2026-107891 (musl) and CVE-2026-85091 (zlib). The runtime
+  stage upgrades the three packages to their fixed releases.
+
+### Added
+
+- **A Compose stack that runs the published image.** `docker-compose.image.yml` starts
+  `ghcr.io/alternayte/queuebox:0.9.1` with PostgreSQL and the test receiver, so a first run needs
+  no checkout and no build. It mounts the `queuebox.yml` beside it, and `examples/queuebox.yml` is
+  that file. `docker-compose.yml` still builds the image from the source for a contributor.
+
+### Fixed
+
+- **The PostgreSQL pull claim no longer reads the whole backlog after a stale `ANALYZE`.** Two
+  older indexes held every pending pull row, and the planner chose each of them over
+  `idx_inbox_pull_pending`. With statistics from an empty queue, it read every pending row
+  through `idx_inbox_pending` and sorted them, so each claim got slower as the backlog grew.
+  Migration V13 adds `idx_inbox_push_pending` for the push claim, and drops
+  `idx_inbox_consumption_pending` and `idx_inbox_pending`. The build of the new index blocks
+  inserts into the inbox until it ends, as V8 does. No client changes. Fixes #117.
+- **PostgreSQL refreshes the inbox and outbox statistics while a backlog grows.** Retention keeps
+  most rows of both tables, so the default autovacuum thresholds, a fraction of the table, did not
+  start an analyze for a backlog. Migration V14 sets `autovacuum_analyze_scale_factor = 0.005`,
+  `autovacuum_analyze_threshold = 1000`, `autovacuum_vacuum_scale_factor = 0.01` and
+  `autovacuum_vacuum_threshold = 1000` on both tables. It keeps each key that the table already
+  carries, so a value that an operator set stays. Fixes #116.
+- **Every documented first run uses the published image.** The quick start in `README.md` and the
+  [first outbox message](site/src/content/docs/tutorials/first-outbox-message.mdx) tutorial told
+  the reader to clone the repository and build the image, although the project publishes one. The
+  quick start now runs `ghcr.io/alternayte/queuebox:0.9.1` with `docker run`, and the tutorial runs
+  it with `docker-compose.image.yml`.
+- **The deploy and security pages name a tag that the registry holds.** Both named
+  `ghcr.io/alternayte/queuebox:1.2.3`. The registry answers that tag with `MANIFEST_UNKNOWN`, so
+  every copied command on those pages failed. Both name `0.9.1` now, and
+  [docs/development/releasing.md](docs/development/releasing.md) carries the release step that
+  moves each pin.
+
+## [0.9.0] — 2026-10-16
+
+This release ships the server image as `v0.9.0`, with migration V12. The pull clients that set
+the new column ship on their own tags: Go `clients/go/v0.4.0`, TypeScript `typescript-v0.4.0` and
+C# `csharp-v0.6.0`. Each needs the V12 schema.
+
+### Added
+
+- **The inbox has an `updated_at` column that every state change sets.** A downstream loader can
+  read the rows that changed after its cursor, the change to `dead` included. The store, a claim,
+  the recovery of an expired claim, the change to `processed`, a pull retry and the change to
+  `dead` set it from the database clock. A lease renewal does not. The cursor is a time, so a
+  loader must re-read a lag window that is longer than the longest write transaction; the
+  [inbox table](site/src/content/docs/reference/inbox-table.mdx) page states the rules. Migration
+  V12 adds the column, fills it for the existing rows with the latest of `created_at`,
+  `scheduled_at`, `claimed_at` and `processed_at`, and adds `idx_inbox_updated_at`. The fill
+  writes every inbox row once. QueueBox stops at start when a custom inbox table has no such
+  column, and it prints the `ALTER TABLE` statement. The column mapping key is
+  `database.columnMapping.inbox.updatedAt`. Fixes #100.
+- **The PostgreSQL outbox has an index on `updated_at`.** V12 adds `idx_outbox_updated_at`, so a
+  loader can read the outbox the same way. SQL Server already has `idx_outbox_state_updated`.
+
+### Changed
+
+- **Inbox retention measures from `updated_at`.** It measured from `created_at`, so a row that
+  finished after a long retry, or a replayed row, could go in the same moment it finished. A row
+  now stays for the full `maxAge` after its last change.
+- **QueueBox writes the outbox `updated_at` from the database clock.** It wrote the clock of the
+  replica, so two replicas with different clocks wrote values out of order. On PostgreSQL the
+  column default becomes `clock_timestamp()`, the statement time, instead of the transaction
+  start. On SQL Server the value is now UTC, from `SYSUTCDATETIME()`. A replica whose JVM did not
+  run in UTC wrote a local time before, so the existing rows of such a deployment are off by the
+  UTC offset until retention removes them. The image runs in UTC.
+
+### Security
+
+- **`lz4-java` moves to 1.11.4.** `kafka-clients` brought `at.yawk.lz4:lz4-java` 1.10.1, which
+  carries CVE-2026-106451, a HIGH advisory for arbitrary code execution through an insecure
+  temporary file. A dependency floor raises it to 1.11.4.
+
+### Upgrade
+
+- A replica of 0.8.x keeps running against V12, but it does not set the inbox `updated_at`. A
+  loader that reads by `updated_at` during the rollout does one full reload after the last old
+  replica stops.
+- A pull consumer on Go 0.3, TypeScript 0.3 or C# 0.5 does not set the column either. The rows
+  that it claims and finishes move the cursor only after it moves to the new client release.
+
+## [0.8.1] — 2026-10-03
+
+This release ships the server image alone, as `v0.8.1`. It has no migration and no configuration
+change. No client library changed.
+
+### Fixed
+
+- **A SQL Server claim no longer comes back empty while another claim commits.** The inbox relay
+  claim and the outbox claim on SQL Server take an application lock, so one claim runs at a time.
+  The lock was released before the claim transaction committed, so a second claimer could run
+  while the first still held its row locks. Its `READPAST` scan then skipped those rows, and with
+  some query plans every pending row, so it claimed nothing although rows were free. Delivery was
+  never wrong, but a replica lost a polling round. The lock now lasts until the claim commits or
+  rolls back. PostgreSQL is not affected.
+
+## [0.8.0] — 2026-10-02
+
+This release ships the server image alone, as `v0.8.0`. It has no migration. The C# client ships
+on its own tag, `csharp-v0.5.0`; see the entry below. The TypeScript client and the Go client stay
+at 0.3.1.
+
+### Added
+
+- **A source reads the publish time of a message.** The optional keys `scheduledAtHeader` and
+  `scheduledAtPath` name a header and a JSONPath that carry the publish time, on all four source
+  kinds. QueueBox sets `scheduled_at` to that time plus the `initialDelay` of the source. A pull
+  claim and the relay claim take the rows of one aggregate in the order of `scheduled_at`, so the
+  messages leave in publish order, at any prefetch and with any number of QueueBox instances. The
+  header comes first, then the path, then the time of the broker protocol: the AMQP `timestamp`
+  property, the Kafka record timestamp or the JetStream message time. A value is an ISO-8601 time
+  or a number of seconds or milliseconds since 1970. A publish time later than the receipt counts
+  as the receipt time. A source that sets either key must set an `initialDelay` above zero, or
+  the start stops. `scheduledAtHeader: timestamp_in_ms` reads the stamp that RabbitMQ 3.12 and
+  later can add at the broker. A message that arrives later than the delay is out of order, and a
+  pull retry lets a later message pass. No migration and no client library change. Fixes #91.
+
+### Changed
+
+- **The relay claim orders by `scheduled_at`, then by `created_at`.** It ordered by `created_at`
+  alone. Both columns hold the receipt time for a source that sets no `initialDelay` and reads no
+  publish time, so such a source sees no change.
+
+## Client libraries: C# 0.5.0 — 2026-10-02
+
+The tag `csharp-v0.5.0` ships `QueueBox.Inbox`, `QueueBox.Inbox.DependencyInjection` and the new
+`QueueBox.Inbox.EntityFrameworkCore` 0.5.0 on NuGet. The TypeScript client and the Go client did
+not change and stay at 0.3.1. It is a minor release because a consumer of `InboxDbContextFactory`
+must change its project; see Breaking.
+
+### Breaking
+
+- **`InboxDbContextFactory` moves to `QueueBox.Inbox.EntityFrameworkCore`.** The type shipped in
+  `QueueBox.Inbox.DependencyInjection`, so that package depended on
+  `Microsoft.EntityFrameworkCore.Relational` 8.0.11 for one static helper. A consumer that wanted
+  `AddQueueBoxInbox` alone took Entity Framework Core and its version floor, and a project pinned
+  below 8.0.11 failed to restore with NU1605. `QueueBox.Inbox.DependencyInjection` now depends on
+  `QueueBox.Inbox` and `Microsoft.Extensions.*` alone. The type keeps its name, its method and its
+  behaviour. Migration: add the package `QueueBox.Inbox.EntityFrameworkCore`, and change
+  `using QueueBox.Inbox.DependencyInjection;` to `using QueueBox.Inbox.EntityFrameworkCore;` where
+  the code calls `InboxDbContextFactory`. Fixes #90.
+
+## Client libraries: C# 0.4.0 — 2026-10-02
+
+The tag `csharp-v0.4.0` ships `QueueBox.Inbox` and `QueueBox.Inbox.DependencyInjection` 0.4.0 on
+NuGet. The server image stays at 0.7.0. The TypeScript client and the Go client did not change
+and stay at 0.3.1.
+
+### Added
+
+- **`AddQueueBoxInbox` takes a handler factory.** The new overload takes a
+  `Func<IServiceProvider, InboxHandler>` in place of the handler. The factory receives the root
+  provider and runs once, when the host creates the worker, so a handler can take a logger, a
+  `TimeProvider` or an `IServiceScopeFactory` from the container. The worker opens no scope for a
+  message. The overload with a handler value stays as it is. `QueueBox.Inbox` has no change and
+  moves to 0.4.0 only because the two packages ship at one version. Fixes #88.
+
+## [0.7.0] — 2026-10-01
+
+This release ships the server image alone, as `v0.7.0`. No client library changed, so all four
+client packages stay at 0.3.1. It has no migration.
+
+### Added
+
+- **An inbox source computes its keys with a JSONata expression.** The optional keys
+  `idempotencyKeyExpression`, `eventTypeExpression` and `aggregateIdExpression` take a JSONata
+  expression on the received body, on all four source kinds. QueueBox evaluates the expression
+  before the source transform and before the path key, which stays the fallback. On an HTTP source
+  the key header still comes first. A string, a number or a boolean is the value, and a whole
+  number has no decimal point. An object, an array, `null` and a blank string give no value. An
+  expression that fails gives no value and writes one warning, with a limit of 100 ms and a depth
+  of 100. An expression that does not compile stops the start. `aggregateIdExpression:
+  $split(subject, "/")[2]` reads `515725` from `/organization/515725/invitation/66725563`, so the
+  claim serialises the messages of one aggregate without a write after the claim.
+  `idempotencyKeyExpression` satisfies the HTTP check for an idempotency key, and
+  `eventTypeExpression` satisfies the check of a `{{ eventType }}` topic. Fixes #83.
+- **A path key takes a list of JSONPaths.** `idempotencyKeyPath`, `eventTypePath` and
+  `aggregateIdPath` take one JSONPath, as before, or a list. QueueBox reads the paths in order and
+  takes the first one that gives a value. Every path stays definite, and an empty list stops the
+  start. A list loads from indexed variables, such as `QUEUEBOX_SOURCES_ORDERS_AGGREGATEIDPATH_0`.
+  Fixes #85.
+- **`initialDelay` holds a received row.** The optional source key takes a duration such as `30s`.
+  QueueBox sets `scheduled_at` to the database time of the receipt plus the delay, and no claim
+  takes the row before that time. The hold uses no handler slot, no lease and no attempt. The key
+  applies to a pull source and to a push source. Fixes #84.
+
+### Changed
+
+- **The relay claim takes a row only when `scheduled_at` has passed.** The relay ignored the
+  column before, so a push row could not be held. QueueBox writes `scheduled_at` at the receipt
+  time for a source without `initialDelay`, so a deployment that sets no delay sees no change.
+  During a rolling upgrade, a 0.6.0 instance still forwards a held push row at once. Set
+  `initialDelay` on a push source after every instance runs this release.
+
+### Security
+
+- The Jackson version floor is raised to 2.21.7, which closes CVE-2026-68497, CVE-2026-91776 and
+  CVE-2026-91777 in `jackson-databind`.
+
+## [0.6.0] — 2026-09-29
+
+### Added
+
+- **An HTTP source reads its keys from a request header.** The optional keys
+  `idempotencyKeyHeader`, `eventTypeHeader` and `aggregateIdHeader` name a header for the
+  idempotency key, the event type and the aggregate ID. The header wins, and the matching path key
+  is the fallback. A header name matches in any letter case. QueueBox trims the value, and an
+  empty value counts as missing. A request with no idempotency key gets `400`, as a missing path
+  does. `idempotencyKeyPath` is now optional on an HTTP source, but the source must set it or
+  `idempotencyKeyHeader`. A key header named `Authorization`, `Proxy-Authorization`, `Cookie` or
+  the `auth.headerName` of the source stops the start, because QueueBox never stores those
+  headers. The keys load from YAML and from `QUEUEBOX_*` variables. A GitHub source keys on
+  `X-GitHub-Delivery`, so a redelivery is a duplicate and two deliveries with the same body are
+  two rows. Fixes #80.
+
+### Fixed
+
+- **The GitHub sample sources key on `X-GitHub-Delivery`.** The packaged configuration,
+  `examples/queuebox.yml` and the docs read `$.delivery` and `$.action` from the body. A GitHub
+  body has no `delivery` field, so the samples rejected every delivery with `400`. They now read
+  `X-GitHub-Delivery` and `X-GitHub-Event`.
+
+## [0.5.0] — 2026-09-26
+
+This release ships the server image alone, as `v0.5.0`. No client library changed, so all four
+client packages stay at 0.3.1. It is a minor release because a configuration that 0.4.1 accepted
+can now stop the start; see Breaking for each migration step.
+
+### Breaking
+
+- **An unknown configuration key or `QUEUEBOX_*` variable stops the start.** QueueBox used to
+  ignore both, so a misspelled key ran with its default without a sign. One error now lists every
+  offending path, with a suggestion for a near miss. A `QUEUEBOX_*` name in a Kubernetes
+  service-link form that binds no setting, such as `QUEUEBOX_DB_SERVICE_HOST`, is ignored.
+  Migration: fix each path that the error lists. Fixes #65.
+- **`type` selects the kind of a destination, a source and an auth block.** QueueBox used to infer
+  the kind from the keys and ignore `type`, so `type: rabbitmq` with a `baseUrl` ran as an HTTP
+  destination. `type` is now required on every destination and every auth block. A source without
+  `type` is `http`, as before. A key that the kind does not take stops the start. Migration: add
+  `type` to each destination and auth block that lacks it. Fixes #65.
+- **A database with QueueBox tables but no migration history stops the start.** Flyway used to
+  baseline such a database at version 0 and replay every file, which failed at V6 on a schema an
+  operator applied by hand. The start now names the fix: run
+  `queuebox migrate --baseline <version>` once with the last version applied by hand. Fixes #66.
+
+### Added
+
+- **`queuebox migrate`** applies the bundled migrations and exits, with the same image,
+  configuration and history as the startup migration. A privileged operator runs it, and the
+  service runs with `database.migrate: false` and no DDL rights. `migrate --baseline <version>`
+  records the history of a hand-applied database. Exit codes: 0 success, 1 failure, 2 usage.
+  This replaces applying the migration files by hand. Fixes #66.
+
+## [0.4.1] — 2026-09-26
+
+This release ships the server image as `v0.4.1`, and the three client libraries as 0.3.1:
+`QueueBox.Inbox` and `QueueBox.Inbox.DependencyInjection` on NuGet, `@alternayte/queuebox-inbox`
+on npm, and the Go module `clients/go`. The client libraries change only their license metadata.
+
+### Fixed
+
+- **HMAC authentication works on the admin routes.** The admin routes checked a signature before
+  they read the body, so every HMAC request got 500. They now read the body under
+  `admin.maxPayloadBytes` first, as the inbox routes do. A correctly signed request passes, and a
+  wrongly signed one gets 401. An unauthenticated request with a body over the limit now gets 413
+  instead of 401. Fixes #62.
+- **`signaturePayloadFormat: timestamp-dot-body` loads.** The loader accepted only the constant
+  names `BODY` and `TIMESTAMP_DOT_BODY`, although the validator message and the docs name
+  `timestamp-dot-body` and `body`. All four spellings now load, from YAML and from `QUEUEBOX_`
+  variables. Fixes #63.
+- **Inbox transforms bind `$idempotencyKey` and `$eventType`.** Both variables were documented but
+  never bound. A missing value binds as JSON null. Every variable bound before stays bound. Fixes
+  #64.
+- **The client packages declare the MIT license.** The npm package, both NuGet packages and the
+  three client READMEs declared Apache-2.0, but the repository is MIT. The metadata changes on the
+  next client release. Fixes #67.
+
+## [0.4.0] — 2026-09-25
+
+This release ships the server image alone, as `v0.4.0`. No client library changed, so all four
+client packages stay at 0.3.0. It is a minor release because a custom outbox table needs a new
+column; see Breaking.
+
+### Breaking
+
+- **The outbox table needs a `sequence` column.** Migration V11 adds it to the default
+  schema on PostgreSQL and SQL Server and numbers the existing rows in `created_at` order. Stop
+  every replica of the old version before V11 runs, because the old claim ignores the key rule. A
+  custom outbox table must add a `BIGINT` column that the database fills on insert and map it as
+  `database.columnMapping.outbox.sequence`. QueueBox stops at startup without it and prints the
+  `ALTER TABLE` statement.
+
+### Fixed
+
+- **The outbox delivers the rows of one key in insert order.** The poller published the rows of one
+  `key` in parallel, rows that one transaction wrote shared `created_at` and had no fixed order, and
+  a retry let the later rows of its key pass it. The claim now takes a row of a non-empty key only
+  when no earlier row of that key is `pending` or `processing`, and it orders one key by the new
+  `sequence` column. A dead row releases its key. Rows with an empty `key` keep parallel delivery.
+  See [ordering](https://queuebox-docs.pages.dev/concepts/ordering/#order-and-the-key). Fixes #58.
+
+### Security
+
+- **Dependencies and the image carry no known HIGH or CRITICAL advisory.** `io.nats:jnats` moves to
+  2.26.3, which brings `org.bouncycastle:bcprov-lts8on` 2.73.12.1 and fixes CVE-2026-8763
+  (critical) and CVE-2026-13506. `com.rabbitmq:amqp-client` moves to 5.35.0 and fixes
+  CVE-2026-75516. The image upgrades Alpine `libexpat` to 2.8.5-r0, which fixes CVE-2026-66046,
+  CVE-2026-76641, CVE-2026-93990, CVE-2026-76956 and CVE-2026-76957; the last two were suppressed
+  in `.trivyignore` and are no longer.
+
 ## [0.3.2] — 2026-09-15
 
 This release ships the server image alone, as `v0.3.2`. No client library changed, so all four
@@ -447,7 +848,17 @@ release exists.
   cannot push a credential into a log.
 - The admin surface is off by default.
 
-[Unreleased]: https://github.com/AlterNayte/queuebox/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/AlterNayte/queuebox/compare/v0.9.2...HEAD
+[0.9.2]: https://github.com/AlterNayte/queuebox/compare/v0.9.1...v0.9.2
+[0.9.1]: https://github.com/AlterNayte/queuebox/compare/v0.9.0...v0.9.1
+[0.9.0]: https://github.com/AlterNayte/queuebox/compare/v0.8.1...v0.9.0
+[0.8.1]: https://github.com/AlterNayte/queuebox/compare/v0.8.0...v0.8.1
+[0.8.0]: https://github.com/AlterNayte/queuebox/compare/v0.7.0...v0.8.0
+[0.7.0]: https://github.com/AlterNayte/queuebox/compare/v0.6.0...v0.7.0
+[0.6.0]: https://github.com/AlterNayte/queuebox/compare/v0.5.0...v0.6.0
+[0.5.0]: https://github.com/AlterNayte/queuebox/compare/v0.4.1...v0.5.0
+[0.4.1]: https://github.com/AlterNayte/queuebox/compare/v0.4.0...v0.4.1
+[0.4.0]: https://github.com/AlterNayte/queuebox/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/AlterNayte/queuebox/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/AlterNayte/queuebox/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/AlterNayte/queuebox/compare/v0.2.1...v0.3.0

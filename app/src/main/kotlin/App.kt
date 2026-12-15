@@ -1,5 +1,6 @@
 package org.nxtspec.app
 
+import com.zaxxer.hikari.HikariDataSource
 import io.ktor.serialization.kotlinx.json.*
 import io.ktor.server.application.*
 import io.ktor.server.engine.*
@@ -7,6 +8,7 @@ import io.ktor.server.netty.*
 import io.ktor.server.plugins.contentnegotiation.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
+import io.micrometer.core.instrument.MeterRegistry
 import io.micrometer.prometheusmetrics.PrometheusConfig
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry
 import kotlinx.coroutines.runBlocking
@@ -20,10 +22,15 @@ import org.nxtspec.repository.ColumnMappingData
 import org.nxtspec.repository.DatabaseProviderFactory
 import org.nxtspec.repository.DatabaseType
 import org.nxtspec.repository.InboxColumnMappingData
+import org.nxtspec.repository.MigrationHistoryExistsException
+import org.nxtspec.repository.MigrationHistoryMissingException
+import org.nxtspec.repository.Migrator
 import org.nxtspec.repository.OutboxColumnMappingData
 import org.nxtspec.transform.InboxTransformPipeline
 import org.nxtspec.transform.TransformEngine
 import org.nxtspec.transform.TransformPipeline
+import javax.sql.DataSource
+import kotlin.system.exitProcess
 
 private val log = logger("org.nxtspec.app.QueueBox")
 
@@ -35,7 +42,7 @@ private val log = logger("org.nxtspec.app.QueueBox")
  * pool, a migration tool and a configuration loader all put the JDBC URL, and therefore the
  * database password, into that chain. Every risky step takes this path now.
  */
-private inline fun <T> startupStep(what: String, block: () -> T): T = try {
+internal inline fun <T> startupStep(what: String, block: () -> T): T = try {
     block()
 } catch (e: StartupFailedException) {
     // An inner step already sanitised it. Do not wrap it twice.
@@ -44,7 +51,14 @@ private inline fun <T> startupStep(what: String, block: () -> T): T = try {
     throw StartupFailedException("QueueBox could not $what. Reason: ${ErrorSanitizer.sanitize(e)}")
 }
 
-fun main() = runApp()
+/**
+ * Dispatches on the first argument. None starts the service. `migrate` applies the migrations and
+ * exits. The image `ENTRYPOINT` is `./bin/app`, so `docker run <image> migrate` reaches this.
+ */
+fun main(args: Array<String>) {
+    if (args.isEmpty()) return runApp()
+    exitProcess(runCommand(args.toList()))
+}
 
 /**
  * Runs the real startup sequence. `main` calls this with the real environment. A test calls it
@@ -112,31 +126,7 @@ internal fun runApp(env: () -> Map<String, String> = { System.getenv() }) {
     // F-034: fail fast when the admin routes are enabled with no authentication.
     requireAdminAuth(config.admin)
 
-    // Seventh review gate, defect 4. `HikariDataSource` opens the pool in its constructor, so a
-    // database that is not up yet throws here, with the JDBC URL in the cause chain. The call sat
-    // outside the try, so that chain reached stderr and the retry loop below never ran. Both
-    // failures now take the same guarded path.
-    val dataSource = startupStep("open the database pool") {
-        DatabaseFactory.create(config.database, prometheusRegistry)
-    }
-
-    try {
-        // F-056: wait for the database rather than exiting at once. An orchestrator otherwise
-        // shows a crash loop with no useful message while the database comes up.
-        DatabaseStartup.awaitConnection(dataSource, config.database.startupTimeoutMs)
-
-        DatabaseFactory.init(dataSource)
-    } catch (e: StartupFailedException) {
-        // The shutdown hook does not exist yet, so the pool closes here. The message is already
-        // sanitised, so it passes through unchanged.
-        dataSource.close()
-        throw e
-    } catch (e: Exception) {
-        dataSource.close()
-        throw StartupFailedException(
-            "QueueBox could not reach the database. Reason: ${ErrorSanitizer.sanitize(e)}"
-        )
-    }
+    val dataSource = openDatabase(config.database, prometheusRegistry)
 
     // Repositories via factory pattern
     val dbType = DatabaseType.valueOf(config.database.type.uppercase())
@@ -147,15 +137,16 @@ internal fun runApp(env: () -> Map<String, String> = { System.getenv() }) {
 
     // F-030: apply the bundled migrations before anything reads a table.
     if (config.database.migrate) {
-        startupStep("apply the database migrations") {
-            requireDefaultSchemaForMigrations(config.database)
-            val applied = repositoryFactory.createMigrator().migrate(dataSource)
-            log.info("Applied {} migration(s).", applied)
-        }
+        applyMigrations(repositoryFactory.createMigrator(), dataSource, config.database)
     }
 
     startupStep("check the inbox table") {
         requireInboxHeadersColumn(dataSource, config.database, dbType)
+        requireInboxUpdatedAtColumn(dataSource, config.database, dbType)
+    }
+
+    startupStep("check the outbox table") {
+        requireOutboxSequenceColumn(dataSource, config.database, dbType)
     }
 
     val outboxRepository = repositoryFactory.createOutboxRepository()
@@ -193,10 +184,10 @@ internal fun runApp(env: () -> Map<String, String> = { System.getenv() }) {
     )
 
     // Inbox service
-    val extractor = IdempotencyExtractor()
+    val keyReader = InboxKeyReader()
     val inboxHandler = InboxHandler(
         repository = inboxRepository,
-        extractor = extractor,
+        keyReader = keyReader,
         metricsCollector = metricsCollector,
         transformPipeline = inboxTransformPipeline
     )
@@ -217,7 +208,7 @@ internal fun runApp(env: () -> Map<String, String> = { System.getenv() }) {
     val kafkaConsumers = kafkaInboxConsumers(
         config,
         inboxRepository,
-        extractor,
+        keyReader,
         metricsCollector,
         inboxTransformPipeline
     )
@@ -227,7 +218,7 @@ internal fun runApp(env: () -> Map<String, String> = { System.getenv() }) {
     val natsConsumers = natsInboxConsumers(
         config,
         inboxRepository,
-        extractor,
+        keyReader,
         metricsCollector,
         inboxTransformPipeline
     )
@@ -240,8 +231,8 @@ internal fun runApp(env: () -> Map<String, String> = { System.getenv() }) {
             val connection = createSourceConnection(sourceName, rabbitConfig.connectionUrl)
             RabbitConsumer(
                 connection = connection,
-                storeMessage = inboxRepository::store,
-                extractor = extractor,
+                storeMessage = { inboxRepository.store(it, rabbitConfig.initialDelayDuration()) },
+                keyReader = keyReader,
                 config = rabbitConsumerConfig(sourceName, rabbitConfig),
                 metricsCollector = metricsCollector,
                 transformPipeline = inboxTransformPipeline,
@@ -419,6 +410,74 @@ internal fun runApp(env: () -> Map<String, String> = { System.getenv() }) {
 }
 
 /**
+ * Opens the pool and waits for the database. The service and `queuebox migrate` share it.
+ *
+ * @param registry the registry for the pool metrics, or null when nothing exports them
+ */
+internal fun openDatabase(database: DatabaseConfig, registry: MeterRegistry?): HikariDataSource {
+    // Seventh review gate, defect 4. `HikariDataSource` opens the pool in its constructor, so a
+    // database that is not up yet throws here, with the JDBC URL in the cause chain. The call sat
+    // outside the try, so that chain reached stderr and the retry loop below never ran. Both
+    // failures now take the same guarded path.
+    val dataSource = startupStep("open the database pool") {
+        DatabaseFactory.create(database, registry)
+    }
+
+    try {
+        // F-056: wait for the database rather than exiting at once. An orchestrator otherwise
+        // shows a crash loop with no useful message while the database comes up.
+        DatabaseStartup.awaitConnection(dataSource, database.startupTimeoutMs)
+
+        DatabaseFactory.init(dataSource)
+    } catch (e: StartupFailedException) {
+        // The shutdown hook does not exist yet, so the pool closes here. The message is already
+        // sanitised, so it passes through unchanged.
+        dataSource.close()
+        throw e
+    } catch (e: Exception) {
+        dataSource.close()
+        throw StartupFailedException(
+            "QueueBox could not reach the database. Reason: ${ErrorSanitizer.sanitize(e)}"
+        )
+    }
+    return dataSource
+}
+
+/**
+ * Applies the bundled migrations, or records [baseline] first and then applies the later files.
+ * The startup migration and `queuebox migrate` share it, so both refuse the same databases.
+ *
+ * @return the versions that the call applied
+ */
+internal fun applyMigrations(
+    migrator: Migrator,
+    dataSource: DataSource,
+    database: DatabaseConfig,
+    baseline: String? = null
+): List<String> = startupStep("apply the database migrations") {
+    requireDefaultSchemaForMigrations(database)
+    val applied = try {
+        if (baseline == null) {
+            migrator.migrate(dataSource, listOf(database.outboxTableName, database.inboxTableName))
+        } else {
+            migrator.baseline(dataSource, baseline)
+        }
+    } catch (e: MigrationHistoryMissingException) {
+        // The message is the instruction. It carries no secret, so it passes through unwrapped.
+        throw StartupFailedException(e.message!!)
+    } catch (e: MigrationHistoryExistsException) {
+        throw StartupFailedException(e.message!!)
+    }
+    if (baseline != null) log.info("Recorded the baseline at version {}.", baseline)
+    log.info(
+        "Applied {} migration(s): {}.",
+        applied.size,
+        applied.joinToString(", ").ifEmpty { "none" }
+    )
+    applied
+}
+
+/**
  * The start failed.
  *
  * It carries NO cause. A driver, a pool and a migration tool all put the JDBC URL, and therefore
@@ -479,7 +538,8 @@ internal fun columnMappingData(database: DatabaseConfig): ColumnMappingData = Co
         claimedAt = database.columnMapping.outbox.claimedAt,
         claimToken = database.columnMapping.outbox.claimToken,
         leaseExpiresAt = database.columnMapping.outbox.leaseExpiresAt,
-        lastError = database.columnMapping.outbox.lastError
+        lastError = database.columnMapping.outbox.lastError,
+        sequence = database.columnMapping.outbox.sequence
     ),
     inbox = InboxColumnMappingData(
         id = database.columnMapping.inbox.id,
@@ -498,7 +558,8 @@ internal fun columnMappingData(database: DatabaseConfig): ColumnMappingData = Co
         scheduledAt = database.columnMapping.inbox.scheduledAt,
         attempt = database.columnMapping.inbox.attempt,
         lastError = database.columnMapping.inbox.lastError,
-        correlationId = database.columnMapping.inbox.correlationId
+        correlationId = database.columnMapping.inbox.correlationId,
+        updatedAt = database.columnMapping.inbox.updatedAt
     ),
     outboxTableName = database.outboxTableName,
     inboxTableName = database.inboxTableName
@@ -519,6 +580,11 @@ internal fun rabbitConsumerConfig(sourceName: String, source: SourceConfig.Rabbi
         idempotencyKeyPath = source.idempotencyKeyPath,
         aggregateIdPath = source.aggregateIdPath,
         eventTypePath = source.eventTypePath,
+        idempotencyKeyExpression = source.idempotencyKeyExpression,
+        aggregateIdExpression = source.aggregateIdExpression,
+        eventTypeExpression = source.eventTypeExpression,
+        scheduledAtHeader = source.scheduledAtHeader,
+        scheduledAtPath = source.scheduledAtPath,
         declareQueue = source.declareQueue,
         attributeHeaders = source.attributeHeaders,
         filter = source.filter
@@ -614,7 +680,7 @@ fun Application.configureRouting() {
 private fun kafkaInboxConsumers(
     config: QueueBoxConfig,
     inboxRepository: org.nxtspec.repository.InboxRepositoryInterface,
-    extractor: IdempotencyExtractor,
+    keyReader: InboxKeyReader,
     metricsCollector: MetricsCollector,
     inboxTransformPipeline: org.nxtspec.transform.InboxTransformPipeline?
 ): List<Pair<String, KafkaInboxConsumer>> = config.sources
@@ -622,8 +688,8 @@ private fun kafkaInboxConsumers(
     .map { (sourceName, sourceConfig) ->
         val kafkaConfig = sourceConfig as SourceConfig.Kafka
         sourceName to KafkaInboxConsumer(
-            storeMessage = inboxRepository::store,
-            extractor = extractor,
+            storeMessage = { inboxRepository.store(it, kafkaConfig.initialDelayDuration()) },
+            keyReader = keyReader,
             config = kafkaConsumerConfig(sourceName, kafkaConfig),
             metricsCollector = metricsCollector,
             transformPipeline = inboxTransformPipeline,
@@ -650,6 +716,11 @@ internal fun kafkaConsumerConfig(sourceName: String, source: SourceConfig.Kafka)
         idempotencyKeyPath = source.idempotencyKeyPath,
         aggregateIdPath = source.aggregateIdPath,
         eventTypePath = source.eventTypePath,
+        idempotencyKeyExpression = source.idempotencyKeyExpression,
+        aggregateIdExpression = source.aggregateIdExpression,
+        eventTypeExpression = source.eventTypeExpression,
+        scheduledAtHeader = source.scheduledAtHeader,
+        scheduledAtPath = source.scheduledAtPath,
         autoOffsetReset = source.autoOffsetReset,
         maxPollRecords = source.maxPollRecords,
         securityProtocol = source.securityProtocol,
@@ -723,6 +794,11 @@ internal fun natsConsumerConfig(sourceName: String, source: SourceConfig.Nats): 
     idempotencyKeyPath = source.idempotencyKeyPath,
     aggregateIdPath = source.aggregateIdPath,
     eventTypePath = source.eventTypePath,
+    idempotencyKeyExpression = source.idempotencyKeyExpression,
+    aggregateIdExpression = source.aggregateIdExpression,
+    eventTypeExpression = source.eventTypeExpression,
+    scheduledAtHeader = source.scheduledAtHeader,
+    scheduledAtPath = source.scheduledAtPath,
     ackWaitMs = source.ackWaitMs,
     batchSize = source.batchSize,
     username = source.username,
@@ -736,7 +812,7 @@ internal fun natsConsumerConfig(sourceName: String, source: SourceConfig.Nats): 
 private fun natsInboxConsumers(
     config: QueueBoxConfig,
     inboxRepository: org.nxtspec.repository.InboxRepositoryInterface,
-    extractor: IdempotencyExtractor,
+    keyReader: InboxKeyReader,
     metricsCollector: MetricsCollector,
     inboxTransformPipeline: org.nxtspec.transform.InboxTransformPipeline?
 ): List<Pair<String, NatsInboxConsumer>> = config.sources
@@ -744,8 +820,8 @@ private fun natsInboxConsumers(
     .map { (sourceName, sourceConfig) ->
         val natsConfig = sourceConfig as SourceConfig.Nats
         sourceName to NatsInboxConsumer(
-            storeMessage = inboxRepository::store,
-            extractor = extractor,
+            storeMessage = { inboxRepository.store(it, natsConfig.initialDelayDuration()) },
+            keyReader = keyReader,
             config = natsConsumerConfig(sourceName, natsConfig),
             metricsCollector = metricsCollector,
             transformPipeline = inboxTransformPipeline,

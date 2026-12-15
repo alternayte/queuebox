@@ -21,7 +21,7 @@ sealed class InboxHandlerResult {
 
 class InboxHandler(
     private val repository: InboxRepositoryInterface,
-    private val extractor: IdempotencyExtractor,
+    private val keyReader: InboxKeyReader,
     private val metricsCollector: MetricsCollectorInterface? = null,
     private val transformPipeline: InboxTransformPipeline? = null
 ) {
@@ -38,17 +38,11 @@ class InboxHandler(
     ): InboxHandlerResult {
         val messageId = UUID.randomUUID()
 
-        // Extract every path BEFORE transform, from the original payload, with one parse. See F-025.
-        val paths = buildMap {
-            put(IDEMPOTENCY_KEY, sourceConfig.idempotencyKeyPath)
-            sourceConfig.aggregateIdPath?.let { put(AGGREGATE_ID_KEY, it) }
-            sourceConfig.eventTypePath?.let { put(EVENT_TYPE_KEY, it) }
-        }
-        val extracted = extractor.extractAll(payload, paths)
+        val extracted = extractKeys(source, sourceConfig, payload, headers)
 
         val idempotencyKey = extracted[IDEMPOTENCY_KEY]
         if (idempotencyKey == null) {
-            return rejectMissingKey(source, sourceConfig.idempotencyKeyPath)
+            return rejectMissingKey(source, sourceConfig)
         }
         val aggregateId = extracted[AGGREGATE_ID_KEY]
         val eventType = extracted[EVENT_TYPE_KEY]
@@ -84,11 +78,12 @@ class InboxHandler(
             payload = transformedPayload,
             correlationId = correlationId,
             consumption = sourceConfig.consumption,
-            headers = headers
+            headers = headers,
+            publishedAt = publishedAt(source, sourceConfig, payload, headers)
         )
 
         // Store with deduplication
-        return when (val result = repository.store(message)) {
+        return when (val result = repository.store(message, sourceConfig.initialDelayDuration())) {
             is InboxResult.Stored -> {
                 metricsCollector?.recordInboxReceived()
                 InboxHandlerResult.Accepted(message.id)
@@ -104,6 +99,19 @@ class InboxHandler(
         }
     }
 
+    /** Issue #91. The original payload carries the publish time, as it carries the keys. */
+    private fun publishedAt(
+        source: String,
+        sourceConfig: SourceConfig.Http,
+        payload: JsonElement,
+        headers: Map<String, String>
+    ) = keyReader.publishedAt(
+        source,
+        payload,
+        headers,
+        PublishTimeKeys(sourceConfig.scheduledAtHeader, sourceConfig.scheduledAtPath)
+    )
+
     /** Counts and logs one request that the header filter of its source dropped. */
     fun recordFiltered(source: String, rule: String) {
         metricsCollector?.recordInboxFiltered(source)
@@ -117,19 +125,66 @@ class InboxHandler(
     }
 
     /**
-     * Rejects a message whose idempotency key path matched nothing.
+     * The idempotency key, the aggregate ID and the event type of one request, by caller key.
+     *
+     * Issue #80. A configured header wins, and the body is the fallback. Issue #83 and #85: in the
+     * body, the expression of a key comes before its paths. Every key that is still needed is read
+     * BEFORE transform, from the original payload. See F-025.
+     */
+    private fun extractKeys(
+        source: String,
+        sourceConfig: SourceConfig.Http,
+        payload: JsonElement,
+        headers: Map<String, String>
+    ): Map<String, String?> {
+        val fromHeaders = buildMap {
+            headerValue(headers, sourceConfig.idempotencyKeyHeader)?.let { put(IDEMPOTENCY_KEY, it) }
+            headerValue(headers, sourceConfig.aggregateIdHeader)?.let { put(AGGREGATE_ID_KEY, it) }
+            headerValue(headers, sourceConfig.eventTypeHeader)?.let { put(EVENT_TYPE_KEY, it) }
+        }
+        val fromBody = listOf(
+            BodyKey(IDEMPOTENCY_KEY, sourceConfig.idempotencyKeyExpression, sourceConfig.idempotencyKeyPath),
+            BodyKey(AGGREGATE_ID_KEY, sourceConfig.aggregateIdExpression, sourceConfig.aggregateIdPath),
+            BodyKey(EVENT_TYPE_KEY, sourceConfig.eventTypeExpression, sourceConfig.eventTypePath)
+        ).filter { it.name !in fromHeaders }
+        return keyReader.readAll(source, payload, fromBody) + fromHeaders
+    }
+
+    /**
+     * The trimmed value of the header [name], in any letter case. An absent header, an empty
+     * value and an unset [name] all give null. Issue #80.
+     */
+    private fun headerValue(headers: Map<String, String>, name: String?): String? {
+        if (name == null) return null
+        val wanted = name.trim()
+        return headers.entries
+            .lastOrNull { it.key.equals(wanted, ignoreCase = true) }
+            ?.value
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+    }
+
+    /**
+     * Rejects a message whose idempotency key header, expression and paths gave no value.
      *
      * F-052: the reason is a fixed enumeration, never the path or the payload. The reason reaches
      * the 400 response body, and the caller of an inbox source is an untrusted webhook sender. The
      * configured JSONPath is internal configuration, so it must not travel back. The operator
-     * needs it, so the log line carries it instead.
+     * needs it, so the log line carries it instead. Issue #80: a missing key header gets the same
+     * response, and the log line names the header.
      */
-    private fun rejectMissingKey(source: String, path: String): InboxHandlerResult {
+    private fun rejectMissingKey(source: String, sourceConfig: SourceConfig.Http): InboxHandlerResult {
         metricsCollector?.recordInboxRejection(InboxRejectionReason.EXTRACTION_FAILED)
+        val tried = listOfNotNull(
+            sourceConfig.idempotencyKeyHeader?.let { "header '$it'" },
+            sourceConfig.idempotencyKeyExpression?.let { "expression '$it'" },
+            sourceConfig.idempotencyKeyPath?.paths?.let { paths ->
+                (if (paths.size == 1) "path " else "paths ") + paths.joinToString(", ") { "'$it'" }
+            }
+        ).joinToString(" and ")
         log.warn(
-            "The idempotency key path '{}' of source '{}' matched nothing. The message is " +
-                "rejected with 400.",
-            path,
+            "The idempotency key {} of source '{}' matched nothing. The message is rejected with 400.",
+            tried,
             source
         )
         return InboxHandlerResult.ExtractionFailed(

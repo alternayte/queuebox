@@ -18,7 +18,7 @@ rolls your writes back and reports nothing as done.
 |---|---|
 | Go | 1.24 or later |
 | Database | PostgreSQL through `pgx`, or SQL Server through `go-mssqldb` |
-| QueueBox | The V10 schema or later, which adds the inbox `headers` column |
+| QueueBox | The V12 schema or later, which adds the inbox `updated_at` column |
 
 The library talks to `database/sql`, so it needs no driver of its own. Your application registers
 the driver it already uses.
@@ -191,8 +191,8 @@ policy := queuebox.RetryPolicyFunc(func(message queuebox.Message, failure error)
 
 ## Shutdown
 
-Cancel the context you passed to `Run`. The worker stops claiming at once. The handlers that
-already run keep `ShutdownGrace`, and a handler that does not finish inside it is cancelled. Its
+Cancel the context you passed to `Run`. The worker starts no new claim. A claim already in flight
+finishes, and its messages run like the others. The handlers that already run keep `ShutdownGrace`, and a handler that does not finish inside it is cancelled. Its
 message is abandoned: the library completes nothing, spends no attempt on it, and lets the lease
 expire so another worker takes it.
 
@@ -216,6 +216,11 @@ worker, err := queuebox.NewInboxWorker(db, queuebox.Options{Source: "orders", Sc
 
 Every name is quoted and checked before it reaches the database, so a mapping cannot carry SQL.
 
+The library sets the `updated_at` column (`Schema.UpdatedAt`) on claim, complete, retry and dead.
+A lease renewal does not set it. A mapped table needs this column with the V12 type and default:
+`TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()` on PostgreSQL and
+`DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME()` on SQL Server.
+
 ## Tests
 
 ```bash
@@ -237,4 +242,4 @@ git tag clients/go/v0.1.1 && git push origin clients/go/v0.1.1
 
 ## License
 
-Apache-2.0.
+MIT. See [LICENSE](https://github.com/alternayte/queuebox/blob/main/LICENSE).

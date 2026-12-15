@@ -30,7 +30,8 @@ internal static partial class CredentialMasking
         var masked = UserInfoSpaceWithSlash().Replace(url, "$1" + Mask + "@");
         masked = UserInfoSpaceNoSlash().Replace(masked, "$1" + Mask + "@");
         masked = UserInfoNoSpace().Replace(masked, "$1" + Mask + "@");
-        return PasswordParameter().Replace(masked, "$1=" + Mask);
+        masked = PasswordParameter().Replace(masked, "$1=" + Mask);
+        return PasswordProperty().Replace(masked, "$1=" + Mask);
     }
 
     [GeneratedRegex(Scheme + User + SlashRun + "\\s" + SlashRun + "@" + PlausibleHostAfter)]
@@ -42,6 +43,13 @@ internal static partial class CredentialMasking
     [GeneratedRegex(Scheme + "(?:[^\\s/@]*:(?:(?!://)\\S)*|[^\\s/@]*)@" + HostAfter)]
     private static partial Regex UserInfoNoSpace();
 
-    [GeneratedRegex("([?&;](?:password|pwd|secret|token))=[^&;\\s]*", RegexOptions.IgnoreCase)]
+    // A URL holds no raw whitespace, so a query parameter ends at the next parameter or at
+    // whitespace.
+    [GeneratedRegex("([?&](?:password|pwd|secret|token))=[^&;\\s]*", RegexOptions.IgnoreCase)]
     private static partial Regex PasswordParameter();
+
+    // In a SQL Server connection string a value runs to the next semicolon and can hold a space,
+    // or it sits in braces and can hold a semicolon, with "}}" for a brace.
+    [GeneratedRegex("(;\\s*(?:password|pwd|secret|token)\\s*)=(?:\\{(?:[^}]|\\}\\})*\\}|[^;]*)", RegexOptions.IgnoreCase)]
+    private static partial Regex PasswordProperty();
 }

@@ -29,6 +29,11 @@ public static partial class ErrorSanitizer
 
     private const string QuotedValue = "\"(?:\\\\.|[^\"\\\\\\n])*\"?|'(?:\\\\.|[^'\\\\\\n])*'?";
 
+    // A braced value is the connection string notation of SQL Server and .NET. It ends at its
+    // closing brace, so a semicolon inside the braces cannot cut the redaction short, and "}}" is
+    // an escaped brace.
+    private const string BracedValue = "\\{(?:\\}\\}|[^}\\n])*\\}?";
+
     private static readonly Regex SecretPattern = BuildSecretPattern();
 
     private static readonly Regex SchemePattern = BuildSchemePattern();
@@ -112,9 +117,9 @@ public static partial class ErrorSanitizer
 
         return new Regex(
             "([A-Za-z0-9_]{0,64}(?:" + keys + "))\\b\"?\\s*(?:" +
-            ":+\\s*(?:" + QuotedValue + "|" + schemePrefix + "[^,;}\\]&\\n\"]*)" +
+            ":+\\s*(?:" + QuotedValue + "|" + BracedValue + "|" + schemePrefix + "[^,;}\\]&\\n\"]*)" +
             "|" +
-            "=+\\s*(?:" + QuotedValue + "|" + schemePrefix + "[^\\s,;}\\]&\\n\"]*)" +
+            "=+\\s*(?:" + QuotedValue + "|" + BracedValue + "|" + schemePrefix + "[^\\s,;}\\]&\\n\"]*)" +
             ")",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     }

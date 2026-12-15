@@ -122,6 +122,9 @@ and that resolution reads a `.pom` file that `build` never reads.
 Review the added entries before you commit them. Each new line is a claim that the artifact is
 the one the publisher released.
 
+On a Dependabot Gradle pull request, the `dependabot-verification` workflow runs both commands
+and pushes the result to the branch. Review that commit before you merge the pull request.
+
 ## Commit messages
 
 The repository follows Conventional Commits. Write the subject line in this form.

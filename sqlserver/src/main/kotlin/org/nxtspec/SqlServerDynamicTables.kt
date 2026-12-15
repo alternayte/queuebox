@@ -3,6 +3,7 @@ package org.nxtspec
 import org.jetbrains.exposed.v1.core.Column
 import org.jetbrains.exposed.v1.core.dao.id.java.UUIDTable
 import org.jetbrains.exposed.v1.core.java.javaUUID
+import org.jetbrains.exposed.v1.datetime.CurrentTimestamp
 import org.jetbrains.exposed.v1.datetime.timestamp
 
 /**
@@ -33,9 +34,13 @@ class SqlServerDynamicOutboxTable(val mapping: OutboxColumnMapping, tableName: S
     val leaseExpiresAt = timestamp(mapping.leaseExpiresAt).nullable()
     val lastError: Column<String?> = text(mapping.lastError).nullable()
 
+    // The database fills the sequence on insert. The claim orders the rows of one key by it.
+    val sequence: Column<Long> = long(mapping.sequence).autoIncrement()
+
     init {
         // Supports the claim seek: state = 'pending' AND scheduled_at <= now().
         index(false, state, scheduledAt)
+        index(false, key, sequence)
     }
 }
 
@@ -67,9 +72,11 @@ class SqlServerDynamicInboxTable(val mapping: InboxColumnMapping, tableName: Str
     val scheduledAt = timestamp(mapping.scheduledAt).clientDefault { kotlin.time.Clock.System.now() }
     val attempt = integer(mapping.attempt).default(0)
     val lastError = text(mapping.lastError).nullable()
+    val updatedAt = timestamp(mapping.updatedAt).defaultExpression(CurrentTimestamp)
 
     init {
         uniqueIndex(messageSrc, idempotencyKey)
+        index(false, updatedAt)
         index(false, aggregateId, state)
         // Supports the claim seek: state = 'pending' ordered by created_at.
         index(false, state, createdAt)

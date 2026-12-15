@@ -45,21 +45,33 @@ class OutboxRepository(
     override suspend fun claimBatch(batchSize: Int, leaseMs: Long): List<OutboxMessage> = joinOrNewTransaction {
         require(batchSize > 0 && leaseMs in 1..Int.MAX_VALUE.toLong())
         val t = q(tableName)
+        val keyCol = q(columnMapping.key)
+        val sequenceCol = q(columnMapping.sequence)
+        // Key order: the claim takes a keyed row only when it is the head of its key, that is,
+        // no row of the same key with a lower sequence is still pending or processing. A row in
+        // retry backoff is pending, so it holds back its successors. A dead row releases the key.
+        // Two claimers compute the same head, the row lock serializes them, and the loser has no
+        // other row of that key to take. See docs/specs/outbox-key-order.md.
         val sql = """
             UPDATE $t AS target
             SET ${q(columnMapping.state)} = 'processing',
-                ${q(columnMapping.updatedAt)} = ?,
+                ${q(columnMapping.updatedAt)} = clock_timestamp(),
                 ${q(columnMapping.claimedAt)} = ?,
                 ${q(columnMapping.claimToken)} = gen_random_uuid(),
                 ${q(columnMapping.leaseExpiresAt)} = clock_timestamp() + INTERVAL '1 millisecond' * $leaseMs
             FROM (
-                SELECT ${q(columnMapping.id)} AS claim_id
-                FROM $t
-                WHERE ${q(columnMapping.state)} = 'pending'
-                  AND ${q(columnMapping.scheduledAt)} <= ?
-                ORDER BY ${q(columnMapping.scheduledAt)} ASC, ${q(columnMapping.createdAt)} ASC
+                SELECT head.${q(columnMapping.id)} AS claim_id
+                FROM $t AS head
+                WHERE head.${q(columnMapping.state)} = 'pending'
+                  AND head.${q(columnMapping.scheduledAt)} <= ?
+                  AND (head.$keyCol IS NULL OR head.$keyCol = '' OR NOT EXISTS (
+                        SELECT 1 FROM $t AS prior
+                        WHERE prior.$keyCol = head.$keyCol
+                          AND prior.${q(columnMapping.state)} IN ('pending', 'processing')
+                          AND prior.$sequenceCol < head.$sequenceCol))
+                ORDER BY head.${q(columnMapping.scheduledAt)} ASC, head.$sequenceCol ASC
                 LIMIT ?
-                FOR UPDATE SKIP LOCKED
+                FOR UPDATE OF head SKIP LOCKED
             ) AS candidates
             WHERE target.${q(columnMapping.id)} = candidates.claim_id
             RETURNING target.${q(columnMapping.id)}, target.${q(columnMapping.topic)},
@@ -84,8 +96,7 @@ class OutboxRepository(
         conn.prepareStatement(sql).use { stmt ->
             stmt.setTimestamp(1, nowTimestamp)
             stmt.setTimestamp(2, nowTimestamp)
-            stmt.setTimestamp(3, nowTimestamp)
-            stmt.setInt(4, batchSize)
+            stmt.setInt(3, batchSize)
             stmt.executeQuery().use { rs ->
                 val results = mutableListOf<OutboxMessage>()
                 while (rs.next()) {
@@ -111,16 +122,15 @@ class OutboxRepository(
             it[table.maxAttempts] = message.maxAttempts
             it[table.scheduledAt] = message.scheduledAt
             it[table.createdAt] = message.createdAt
-            it[table.updatedAt] = message.updatedAt
+            it[table.updatedAt] = databaseNow
         }
         Unit
     }
 
     override suspend fun markSent(id: UUID, claimToken: UUID?): Boolean = joinOrNewTransaction {
-        val now = Clock.System.now()
         table.update({ claimFence(id, claimToken) }) {
             it[table.state] = "sent"
-            it[table.updatedAt] = now
+            it[table.updatedAt] = databaseNow
         } > 0
     }
 
@@ -132,17 +142,16 @@ class OutboxRepository(
                 it[table.scheduledAt] = scheduledTime
                 it[table.state] = "pending"
                 it[table.attempt] = table.attempt + 1
-                it[table.updatedAt] = now
+                it[table.updatedAt] = databaseNow
                 it[table.claimedAt] = null
                 if (error != null) it[table.lastError] = error
             } > 0
         }
 
     override suspend fun markDead(id: UUID, claimToken: UUID?, error: String?): Boolean = joinOrNewTransaction {
-        val now = Clock.System.now()
         table.update({ claimFence(id, claimToken) }) {
             it[table.state] = "dead"
-            it[table.updatedAt] = now
+            it[table.updatedAt] = databaseNow
             it[table.claimedAt] = null
             if (error != null) it[table.lastError] = error
         } > 0
@@ -225,13 +234,12 @@ class OutboxRepository(
     }
 
     override suspend fun reclaimStale(olderThan: Duration): Int = joinOrNewTransaction {
-        val now = Clock.System.now()
         table.update({
             (table.state eq "processing") and
                 ((table.leaseExpiresAt lessEq databaseNow) or table.leaseExpiresAt.isNull())
         }) {
             it[table.state] = "pending"
-            it[table.updatedAt] = now
+            it[table.updatedAt] = databaseNow
             it[table.claimedAt] = null
         }
     }
@@ -286,7 +294,7 @@ class OutboxRepository(
             it[table.attempt] = 0
             it[table.lastError] = null
             it[table.scheduledAt] = now
-            it[table.updatedAt] = now
+            it[table.updatedAt] = databaseNow
             it[table.claimedAt] = null
             it[table.claimToken] = null
             it[table.leaseExpiresAt] = null

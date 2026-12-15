@@ -24,6 +24,11 @@ Each version number describes the same logical change on both databases.
 | `V8__add_pull_claim_indexes.sql` | Add the two indexes that the pull claim statement needs, one for a pending row of a source and one for a busy aggregate of a source. |
 | `V9__add_aggregate_type.sql` | Add the nullable `aggregate_type` column to the outbox, so a destination can render its exchange from the row. See F-090. |
 | `V10__add_inbox_headers.sql` | Add the `headers` column to the inbox (`JSONB` on PostgreSQL, `NVARCHAR(MAX)` on SQL Server, `NOT NULL`, default `'{}'`), so the inbox keeps the received message headers. A custom inbox table must add the column by hand, because QueueBox stops at startup without it. |
+| `V11__add_outbox_sequence.sql` | Add the `sequence` column to the outbox (`BIGINT NOT NULL`, filled by the `outbox_sequence_seq` sequence), backfill existing rows in `created_at` order, and add `idx_outbox_key_sequence`. The claim orders the rows of one key by it. Stop every replica that runs an older claim before applying it. A custom outbox table must add the column by hand, because QueueBox stops at startup without it. |
+| `V12__add_updated_at_cursor.sql` | Add the `updated_at` column to the inbox (`TIMESTAMPTZ` / `DATETIME2`, `NOT NULL`, default `clock_timestamp()` / `SYSUTCDATETIME()`), fill existing rows with the latest of `created_at`, `scheduled_at`, `claimed_at` and `processed_at`, and add `idx_inbox_updated_at`. On PostgreSQL, also set the outbox `updated_at` default to `clock_timestamp()` and add `idx_outbox_updated_at`. Each state change sets the column, and inbox retention measures from it. See `docs/specs/updated-at-cursor.md`. A custom inbox table must add the column by hand, because QueueBox stops at startup without it. |
+| `V13__separate_pending_claim_indexes.sql` | On PostgreSQL, add `idx_inbox_push_pending` and drop `idx_inbox_consumption_pending` and `idx_inbox_pending`, so the pull claim has one index for its pending rows. See issue #117. No change on SQL Server. |
+| `V14__autovacuum_thresholds.sql` | On PostgreSQL, set the autovacuum and analyze thresholds of `inbox` and `outbox`. Keep each key that the table already carries. See issue #116. No change on SQL Server. |
+| `V15__correct_state_comments.sql` | On PostgreSQL, set the comments of `outbox.state` and `inbox.state` to the states the repositories write. V1 named a `failed` outbox state that no code writes, and V2 left out the `dead` inbox state. No change on SQL Server. |
 
 ## Policy
 
@@ -33,36 +38,38 @@ Each version number describes the same logical change on both databases.
 3. **Add the same version number to both databases.** If a change applies to one database only,
    still add a file with that version number to the other set, and write a comment that says the
    change does not apply there.
-4. **Write every file so it can run twice safely.** This is mandatory, not a preference. An
-   operator can create the schema by hand with the files below. Flyway then
-   baselines the database at version 0 and replays every file. Use `CREATE TABLE IF NOT EXISTS`
-   and `ADD COLUMN IF NOT EXISTS` on PostgreSQL. Use `IF OBJECT_ID(...) IS NULL` and
-   `IF COL_LENGTH(...) IS NULL` on SQL Server. `PostgresMigratorTest` and `SqlServerMigratorTest`
-   both replay every file against a schema that already exists.
-5. **Do not use `GO`.** `GO` is a sqlcmd batch separator, not T-SQL. Use `EXEC('...')` when a
+4. **Do not use `GO`.** `GO` is a sqlcmd batch separator, not T-SQL. Use `EXEC('...')` when a
    statement must run after a schema change in the same file.
 
-## Manual application
+## Installs without DDL rights
 
-Set `database.migrate` to false and apply the SQL files by hand, in version order, with a
-privileged user, in two cases.
+`queuebox migrate` is the one path for an install whose application user has no DDL rights. It
+applies the bundled migrations with the same image, configuration and Flyway history as the
+startup migration, logs the versions it applied, and exits. It exits 0 after success and
+non-zero after a failure.
 
-1. The application user has no DDL rights.
-2. The configuration renames a table or a column. The bundled files name the default schema, so
-   QueueBox refuses to run them against a renamed schema and fails at startup with a named
-   error. See `MigrationGuardTest`.
+1. Run `queuebox migrate` with a privileged user before each upgrade, for example
+   `docker run --rm -e QUEUEBOX_DATABASE_URL=... ghcr.io/alternayte/queuebox:<version> migrate`.
+2. Run the service with `database.migrate: false` and the application user.
 
-```bash
-psql -f postgres/src/main/resources/db/postgresql/V1__create_outbox.sql
-psql -f postgres/src/main/resources/db/postgresql/V2__create_inbox.sql
-psql -f postgres/src/main/resources/db/postgresql/V3__add_claimed_at.sql
-psql -f postgres/src/main/resources/db/postgresql/V4__add_last_error.sql
-psql -f postgres/src/main/resources/db/postgresql/V5__add_correlation_id.sql
+The command ignores `database.migrate`. It refuses a configuration that renames a table or a
+column, as the startup migration does. The bundled files name the default schema, so a renamed
+schema keeps its own SQL and the startup schema guards. See `MigrationGuardTest`.
+
+## A database without a migration history
+
+An empty database, or one that holds only application tables, baselines at version 0 and
+migrates. A database that holds an `outbox` or an `inbox` table and no Flyway history stops the
+startup migration and `queuebox migrate` with this message:
+
+```text
+QueueBox tables exist without a migration history. Run `queuebox migrate --baseline <version>` with the last version you applied by hand.
 ```
 
-Apply EVERY file. An incomplete set does not fail at startup. It fails on the first insert, because
-the row names a column the table does not hold. `MigrationParityTest` asserts that this document
-lists every file that ships.
+`queuebox migrate --baseline <version>` records `<version>` as applied without running it or an
+earlier file. It then applies the later files. It refuses a database that already has a history,
+because a second baseline would hide the real state. `PostgresMigratorTest` and
+`SqlServerMigratorTest` cover the stop and the baseline.
 
 ## History note
 
@@ -86,12 +93,12 @@ worker can complete a row that a new worker owns. Upgrade in this order:
 
 Existing inbox rows migrate as `push`, which keeps the previous behaviour. A custom schema
 must add and map the new columns by hand; see the column mapping in
-[the configuration reference](../configuration.md).
+[the configuration reference](https://queuebox-docs.pages.dev/reference/configuration/).
 
 `V7__capture_state.sql` creates `queuebox_capture_state`. The table records the capture
 identity, the state identifier and a fingerprint of the capture settings, so QueueBox can
 detect a lost durable volume and a changed capture configuration. See
-[the capture guide](../capture.md). The table is unused while capture is disabled, which
+[the capture guide](https://queuebox-docs.pages.dev/how-to/capture-changes/). The table is unused while capture is disabled, which
 is the default.
 
 ## Applying V8 to a populated database
@@ -104,3 +111,18 @@ The online alternative differs by engine. On SQL Server, use `CREATE INDEX ... W
 ON)`, available on Enterprise Edition and on Azure SQL. On PostgreSQL, use `CREATE INDEX
 CONCURRENTLY`, run outside a transaction block. QueueBox does not use either alternative today;
 see the note in each `V8__add_pull_claim_indexes.sql` file.
+
+## Upgrading to the key order of V11
+
+`V11__add_outbox_sequence.sql` adds the outbox `sequence` column. The claim of this version
+delivers the rows of one non-empty `key` in `sequence` order, one row of a key at a time. The
+claim of an older version ignores the key, so the two versions must not claim at the same time.
+Upgrade in this order:
+
+1. Stop every QueueBox worker of the old version.
+2. Apply `V11__add_outbox_sequence.sql`. It numbers the existing rows in `created_at, id` order.
+3. Start the workers of the new version.
+
+A custom outbox table must add a `BIGINT` column that the database fills on insert, and map it
+as `database.columnMapping.outbox.sequence`. QueueBox stops at startup without it and prints the
+`ALTER TABLE` statement. See [ordering](https://queuebox-docs.pages.dev/concepts/ordering/#order-and-the-key).

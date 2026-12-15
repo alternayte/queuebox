@@ -133,17 +133,26 @@ abstract class PostgresTestBase {
         return id
     }
 
+    /** Inserts a pending outbox row with [key]. The database fills its sequence. */
+    protected fun insertKeyedOutboxMessage(key: String?, createdAt: Instant = Clock.System.now()): UUID {
+        val id = insertOutboxMessage("pending", createdAt = createdAt)
+        transaction { OutboxTable.update({ OutboxTable.id eq id }) { it[OutboxTable.key] = key } }
+        return id
+    }
+
     protected fun insertInboxMessage(
         source: String,
         idempotencyKey: String,
         payload: JsonElement = JsonObject(emptyMap()),
         state: String = "pending",
         aggregateId: String? = null,
-        createdAt: Instant = Clock.System.now()
+        createdAt: Instant = Clock.System.now(),
+        updatedAt: Instant? = null
     ): UUID {
         val id = UUID.randomUUID()
         transaction {
             InboxTable.insert {
+                if (updatedAt != null) it[InboxTable.updatedAt] = updatedAt
                 it[InboxTable.id] = id
                 it[messageSrc] = source
                 it[InboxTable.idempotencyKey] = idempotencyKey
@@ -155,6 +164,14 @@ abstract class PostgresTestBase {
                     it[InboxTable.leaseExpiresAt] = Clock.System.now() + kotlin.time.Duration.parse("5m")
                 }
                 it[InboxTable.createdAt] = createdAt
+                // QueueBox stores `scheduled_at` from the database clock, and the claims compare
+                // against that clock. The client default of the table is the clock of this host,
+                // which can run ahead of the container.
+                it[InboxTable.scheduledAt] = object : org.jetbrains.exposed.v1.core.Expression<Instant>() {
+                    override fun toQueryBuilder(queryBuilder: org.jetbrains.exposed.v1.core.QueryBuilder) {
+                        queryBuilder.append("clock_timestamp()")
+                    }
+                }
             }
         }
         return id

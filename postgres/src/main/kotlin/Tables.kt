@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonObject
 import org.jetbrains.exposed.v1.core.Column
 import org.jetbrains.exposed.v1.core.dao.id.java.UUIDTable
 import org.jetbrains.exposed.v1.core.java.javaUUID
+import org.jetbrains.exposed.v1.datetime.CurrentTimestamp
 import org.jetbrains.exposed.v1.datetime.timestamp
 import org.jetbrains.exposed.v1.json.jsonb
 
@@ -26,8 +27,12 @@ object OutboxTable : UUIDTable("outbox") {
     val leaseExpiresAt = timestamp("lease_expires_at").nullable()
     val lastError: Column<String?> = text("last_error").nullable()
 
+    // The database fills the sequence on insert. The claim orders the rows of one key by it.
+    val sequence: Column<Long> = long("sequence").autoIncrement()
+
     init {
         index(false, state, scheduledAt)
+        index(false, key, sequence)
     }
 }
 
@@ -49,9 +54,11 @@ object InboxTable : UUIDTable("inbox") {
     val scheduledAt = timestamp("scheduled_at").clientDefault { kotlin.time.Clock.System.now() }
     val attempt = integer("attempt").default(0)
     val lastError = text("last_error").nullable()
+    val updatedAt = timestamp("updated_at").defaultExpression(CurrentTimestamp)
 
     init {
         uniqueIndex(messageSrc, idempotencyKey)
+        index(false, updatedAt)
         index(false, aggregateId, state)
         index(false, state, createdAt)
     }

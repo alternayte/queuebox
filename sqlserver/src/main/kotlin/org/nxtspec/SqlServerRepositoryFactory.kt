@@ -34,7 +34,8 @@ class SqlServerRepositoryFactory(
         claimedAt = columnMapping.outbox.claimedAt,
         claimToken = columnMapping.outbox.claimToken,
         leaseExpiresAt = columnMapping.outbox.leaseExpiresAt,
-        lastError = columnMapping.outbox.lastError
+        lastError = columnMapping.outbox.lastError,
+        sequence = columnMapping.outbox.sequence
     )
 
     private val inboxColumnMapping = InboxColumnMapping(
@@ -54,7 +55,8 @@ class SqlServerRepositoryFactory(
         scheduledAt = columnMapping.inbox.scheduledAt,
         attempt = columnMapping.inbox.attempt,
         lastError = columnMapping.inbox.lastError,
-        correlationId = columnMapping.inbox.correlationId
+        correlationId = columnMapping.inbox.correlationId,
+        updatedAt = columnMapping.inbox.updatedAt
     )
 
     override fun createOutboxRepository(): OutboxRepositoryInterface =

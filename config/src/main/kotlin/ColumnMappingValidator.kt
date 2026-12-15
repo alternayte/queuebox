@@ -28,7 +28,8 @@ internal object ColumnMappingValidator {
                 "claimedAt" to mapping.outbox.claimedAt,
                 "claimToken" to mapping.outbox.claimToken,
                 "leaseExpiresAt" to mapping.outbox.leaseExpiresAt,
-                "lastError" to mapping.outbox.lastError
+                "lastError" to mapping.outbox.lastError,
+                "sequence" to mapping.outbox.sequence
             )
         )
         validateMappedColumns(
@@ -52,7 +53,8 @@ internal object ColumnMappingValidator {
                 "attempt" to mapping.inbox.attempt,
                 "lastError" to mapping.inbox.lastError,
                 "correlationId" to mapping.inbox.correlationId,
-                "headers" to mapping.inbox.headers
+                "headers" to mapping.inbox.headers,
+                "updatedAt" to mapping.inbox.updatedAt
             )
         )
     }

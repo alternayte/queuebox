@@ -41,7 +41,8 @@ data class OutboxColumnMappingData(
     val claimedAt: String = "claimed_at",
     val claimToken: String = "claim_token",
     val leaseExpiresAt: String = "lease_expires_at",
-    val lastError: String = "last_error"
+    val lastError: String = "last_error",
+    val sequence: String = "sequence"
 )
 
 /**
@@ -64,7 +65,8 @@ data class InboxColumnMappingData(
     val consumption: String = "consumption",
     val scheduledAt: String = "scheduled_at",
     val attempt: String = "attempt",
-    val lastError: String = "last_error"
+    val lastError: String = "last_error",
+    val updatedAt: String = "updated_at"
 )
 
 /**
