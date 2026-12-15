@@ -95,7 +95,7 @@ Remove everything with `docker rm -f queuebox qb-pg && docker network rm qbnet`.
 
 [examples/crash-recovery](examples/crash-recovery) commits 900 orders, rolls back 100, and kills
 QueueBox with `SIGKILL` during delivery. The receiver then holds every committed order, no
-rolled-back order, and a few duplicates with the same `X-Message-Id`. CI runs it on every change.
+rolled-back order, and a few duplicates with the same `X-Message-Id`. CI runs it every night.
 Run it yourself with `./smoke-test.sh docker-compose.image.yml` in that directory.
 
 ## Client libraries
@@ -189,9 +189,9 @@ QueueBox is maintained today. Report a defect as a GitHub issue. Report a securi
 [SECURITY.md](SECURITY.md), never as a public issue. There is no commercial support contract and
 no response time commitment for an issue.
 
-The maintainer designs QueueBox and writes much of its code with AI coding agents. Nothing ships
-on an agent's word: each guarantee above names a test, CI runs it on every change, and
-[docs/build/STATUS.md](docs/build/STATUS.md) records each defect that review found and its test.
+The maintainer, a software architect, designs QueueBox and writes much of the code with AI coding
+agents. So nothing rests on an agent's word: each guarantee above names a test that CI runs, and
+[docs/build/STATUS.md](docs/build/STATUS.md) lists each defect that review found and its fix.
 
 ## License
 
