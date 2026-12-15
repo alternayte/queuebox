@@ -8,6 +8,7 @@ and a `smoke-test.sh` that asserts the example works. The `examples` job of
 |---------|---------------|
 | [webhook-receiver](webhook-receiver) | A webhook arrives, QueueBox deduplicates it, and an HTTP service receives it. |
 | [http-fanout](http-fanout) | One producer, two HTTP consumers, each with its own retries. |
+| [crash-recovery](crash-recovery) | QueueBox dies from `SIGKILL` mid-delivery. No committed message is lost, and no rolled-back message is sent. |
 | [rabbitmq-bridge](rabbitmq-bridge) | An HTTP producer and an AMQP consumer, with the outbox in between. |
 | [kafka-bridge](kafka-bridge) | A Kafka topic in, a Kafka topic out, with the inbox and the outbox between. |
 | [nats-bridge](nats-bridge) | A NATS JetStream subject in, a JetStream subject out. |
@@ -20,7 +21,7 @@ mounts it, and the quick start in `README.md` uses it.
 ## Run every example
 
 ```bash
-for example in webhook-receiver http-fanout rabbitmq-bridge cdc kafka-bridge nats-bridge; do
+for example in webhook-receiver http-fanout crash-recovery rabbitmq-bridge cdc kafka-bridge nats-bridge; do
   ./"$example"/smoke-test.sh
 done
 ```

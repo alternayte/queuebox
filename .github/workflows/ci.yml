@@ -766,7 +766,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        example: [webhook-receiver, http-fanout, rabbitmq-bridge, cdc, kafka-bridge, nats-bridge]
+        example: [webhook-receiver, http-fanout, crash-recovery, rabbitmq-bridge, cdc, kafka-bridge, nats-bridge]
     steps:
       - name: Check out the repository
         uses: actions/checkout@v7

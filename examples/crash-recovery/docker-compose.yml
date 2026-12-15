@@ -1,0 +1,79 @@
+# The crash recovery example.
+#
+# `smoke-test.sh` writes orders and their outbox rows in one transaction each, kills QueueBox with
+# SIGKILL while it delivers, writes more orders while it is down, and starts it again. The receiver
+# counts every delivery, so the test can prove that no committed message is lost and that no
+# rolled-back message is sent.
+#
+# `docker-compose.image.yml` beside this file runs the published image instead of a build.
+services:
+  queuebox:
+    build:
+      context: ../..
+    volumes:
+      - ./queuebox.yml:/etc/queuebox/queuebox.yml:ro
+    environment:
+      - QUEUEBOX_DATABASE_URL=jdbc:postgresql://postgres:5432/queuebox
+      - QUEUEBOX_DATABASE_USERNAME=queuebox
+      - QUEUEBOX_DATABASE_PASSWORD=queuebox
+      - QUEUEBOX_CONFIG_FILE=/etc/queuebox/queuebox.yml
+    depends_on:
+      postgres:
+        condition: service_healthy
+      receiver:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8080/health"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: queuebox
+      POSTGRES_USER: queuebox
+      POSTGRES_PASSWORD: queuebox
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U queuebox"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  receiver:
+    # The destination. It records each delivery when the request arrives and answers after
+    # DELAY_MS, so a kill inside that window leaves a message that arrived but was never marked
+    # sent. GET /stats prints "deliveries unique-message-ids", and GET /orders prints each order id
+    # it received, once. Node ships in the base image, so the example pulls nothing else.
+    image: node:22
+    environment:
+      - DELAY_MS=${DELAY_MS:-50}
+    command:
+      - node
+      - -e
+      - |
+        const delayMs = Number(process.env.DELAY_MS);
+        let deliveries = 0;
+        const messageIds = new Set();
+        const orderIds = new Set();
+        require("http").createServer((req, res) => {
+          if (req.method === "GET" && req.url === "/stats") {
+            res.end(deliveries + " " + messageIds.size + "\n");
+            return;
+          }
+          if (req.method === "GET" && req.url === "/orders") {
+            res.end([...orderIds].map((id) => id + "\n").join(""));
+            return;
+          }
+          let body = "";
+          req.on("data", (chunk) => { body += chunk; });
+          req.on("end", () => {
+            deliveries += 1;
+            messageIds.add(req.headers["x-message-id"]);
+            try { orderIds.add(JSON.parse(body).orderId); } catch (e) { console.log("bad body " + body); }
+            setTimeout(() => {
+              res.writeHead(200, { "Content-Type": "application/json" });
+              res.end("{\"received\":true}");
+            }, delayMs);
+          });
+        }).listen(8080, () => console.log("receiver listening on 8080"));
