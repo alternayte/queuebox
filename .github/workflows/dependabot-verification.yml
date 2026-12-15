@@ -1,0 +1,66 @@
+# Dependabot bumps a Gradle dependency but never updates gradle/verification-metadata.xml, so
+# every Gradle pull request fails dependency verification. This job regenerates the checksums with
+# the two commands from CONTRIBUTING.md and pushes them to the pull request branch.
+#
+# The push uses the DEPENDABOT_METADATA_TOKEN Dependabot secret, a fine-grained token with
+# contents: write on this repository. A push made with GITHUB_TOKEN starts no workflow, so CI
+# would never run on the regenerated commit.
+#
+# The new entries are a claim that each artifact is the one its publisher released. Review the
+# metadata diff in the pull request before you merge it.
+name: dependabot-verification
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependabot-verification-${{ github.head_ref }}
+  cancel-in-progress: true
+
+env:
+  GRADLE_OPTS: -Dorg.gradle.daemon=false
+
+jobs:
+  regenerate:
+    name: Regenerate verification metadata
+    if: github.actor == 'dependabot[bot]' && startsWith(github.head_ref, 'dependabot/gradle/')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the pull request branch
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.head_ref }}
+          token: ${{ secrets.DEPENDABOT_METADATA_TOKEN }}
+          # The version comes from the Git tag, so the build needs the tags.
+          fetch-depth: 0
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Regenerate the checksums
+        # `-x test` keeps a failing test from blocking the metadata. The write flag still resolves
+        # every resolvable configuration, the test classpaths included. The CI test job runs the tests.
+        run: |
+          ./gradlew --write-verification-metadata sha256 --refresh-dependencies clean build -x test
+          ./gradlew --write-verification-metadata sha256 --no-configuration-cache cyclonedxBom
+
+      - name: Push the regenerated metadata
+        run: |
+          if git diff --quiet -- gradle/verification-metadata.xml; then
+            echo "The metadata is current."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add gradle/verification-metadata.xml
+          git commit -m "build(deps): regenerate the dependency verification metadata"
+          git push
