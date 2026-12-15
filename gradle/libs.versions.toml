@@ -38,6 +38,9 @@ jacoco = "0.8.13"
 # Most of these arrive through the embedded capture connector, which brings the Kafka Connect
 # runtime with it.
 jacksonFloor = "2.21.7"
+# logstash-logback-encoder 9 brings Jackson 3. 3.1.7 fixes CVE-2026-29062, CVE-2026-68494,
+# CVE-2026-89407, CVE-2026-89425 and GHSA-2m67-wjpj-xhg9.
+jackson3Floor = "3.1.7"
 nettyFloor = "4.2.17.Final"
 kafkaFloor = "4.1.2"
 jettyFloor = "12.0.36"

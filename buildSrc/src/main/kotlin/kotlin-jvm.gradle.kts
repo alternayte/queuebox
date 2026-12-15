@@ -168,6 +168,11 @@ dependencies {
         ).forEach { add("implementation", "$it:${catalogVersion("jacksonFloor")}") }
 
         listOf(
+            "tools.jackson.core:jackson-core",
+            "tools.jackson.core:jackson-databind"
+        ).forEach { add("implementation", "$it:${catalogVersion("jackson3Floor")}") }
+
+        listOf(
             "io.netty:netty-buffer",
             "io.netty:netty-codec-base",
             "io.netty:netty-codec-compression",
