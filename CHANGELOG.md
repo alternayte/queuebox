@@ -9,6 +9,19 @@ the configuration schema and for the database schema.
 
 ## [Unreleased]
 
+### Added
+
+- **The crash recovery example.** `examples/crash-recovery` kills QueueBox with `SIGKILL` during
+  delivery and asserts that no committed message is lost and no rolled-back message is sent. The
+  `examples` job of CI runs it.
+
+### Documentation
+
+- **The README states the transaction rule at the top**, and answers "Why not a library or
+  Debezium?" and when not to use QueueBox.
+- **The README no longer names a version in prose.** It said `0.9.0` while the quick start
+  pinned a later tag.
+
 ## [0.9.3] — 2026-12-15
 
 This release ships the server image as `v0.9.3`. Migration V15 sets two PostgreSQL column

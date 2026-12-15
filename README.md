@@ -7,8 +7,10 @@
 [![coverage](https://raw.githubusercontent.com/alternayte/queuebox/badges/jacoco.svg)](TESTING.md)
 
 QueueBox implements the transactional outbox and the idempotent inbox for you. Your application
-writes a row and reads a row. QueueBox handles the delivery, the retries, the deduplication, and
-the cleanup. It never interprets your payload.
+writes a row and reads a row. It inserts the outbox row in the transaction of its business write:
+if the transaction commits, QueueBox delivers the message at least once, and if it rolls back, the
+message never existed. QueueBox handles the delivery, the retries, the deduplication, and the
+cleanup. It never interprets your payload.
 
 ## Why QueueBox?
 
@@ -22,6 +24,16 @@ deduplication check again. QueueBox is that code, written once.
 - **It transforms a payload** with a JSONata expression, at ingestion or at delivery.
 - **It routes a message** to a destination on a topic pattern.
 - **It deletes old rows** on a retention policy you configure.
+
+## Why not a library or Debezium?
+
+An outbox library lives in each service and each language, each with its own retries and replay.
+QueueBox is one process: any service that can run an `INSERT` gets the same retries, dead letters,
+metrics and replay, for the cost of one more process. Debezium streams changes to a broker, and the
+retries per destination, the dead letters, the replay and the inbox deduplication stay your code.
+[Capture mode](https://queuebox-docs.pages.dev/concepts/capture/) reads the database log inside
+QueueBox, with no Kafka Connect. Skip QueueBox if you need exactly-once delivery, if your database
+is not PostgreSQL or SQL Server, or if your one service's framework already ships an outbox.
 
 ## Quick start
 
@@ -49,12 +61,12 @@ curl http://localhost:8080/health
 
 The third command downloads [examples/queuebox.yml](examples/queuebox.yml) as `queuebox.yml`, and
 the fourth mounts it at `/etc/queuebox/queuebox.yml`. QueueBox needs that file: a destination, a
-route and a source are nested structures, so an environment variable cannot carry them.
+route and a source are nested structures, so an environment variable cannot carry them. Edit
+`queuebox.yml` and run `docker restart queuebox` to change it. You do not rebuild.
 
 A ready instance answers `200` with a body that starts with `{"status":"healthy"`. The first start
-applies the migrations, so send the request again if `curl` cannot connect yet.
-
-Send a message to the example inbox source.
+applies the migrations, so send the request again if `curl` cannot connect yet. Then send a
+message to the example inbox source.
 
 ```bash
 curl -X POST http://localhost:8080/inbox/stripe \
@@ -65,26 +77,26 @@ curl -X POST http://localhost:8080/inbox/stripe \
 The first request answers `202 Accepted`. The same request again answers `200 OK` with
 `{"status":"duplicate"}`.
 
-Edit `queuebox.yml` and run `docker restart queuebox`. You do not rebuild.
-
 These two containers run no destination, so QueueBox retries the delivery of the accepted message
 and then marks it dead. To watch a delivery arrive, start the stack that
 [docker-compose.image.yml](docker-compose.image.yml) describes. It runs the same image with
 PostgreSQL and an HTTP receiver.
 
-`0.9.0` is the current release. Pin a version rather than `latest`;
+The commands pin the current release. Pin a version in your own setup too, rather than `latest`;
 [the deploy page](https://queuebox-docs.pages.dev/operations/deploy/) holds the tag list and the
 production setup.
 
-Remove the containers and the network when you finish:
-
-```bash
-docker rm -f queuebox qb-pg
-docker network rm qbnet
-```
+Remove everything with `docker rm -f queuebox qb-pg && docker network rm qbnet`.
 
 [Deliver your first message](https://queuebox-docs.pages.dev/tutorials/first-outbox-message/) holds the full walkthrough, and
 [Write outbox rows](https://queuebox-docs.pages.dev/how-to/write-outbox-rows/) holds the contract your application writes against.
+
+## Kill it and count
+
+[examples/crash-recovery](examples/crash-recovery) commits 900 orders, rolls back 100, and kills
+QueueBox with `SIGKILL` during delivery. The receiver then holds every committed order, no
+rolled-back order, and a few duplicates with the same `X-Message-Id`. CI runs it on every change.
+Run it yourself with `./smoke-test.sh docker-compose.image.yml` in that directory.
 
 ## Client libraries
 
@@ -143,7 +155,9 @@ each outcome.
 ## Documentation
 
 The docs live at **[queuebox-docs.pages.dev](https://queuebox-docs.pages.dev)**: tutorials, how-to guides, concepts, the
-configuration reference and the operations runbook.
+configuration reference and the operations runbook. QueueBox runs on PostgreSQL and on SQL Server:
+[the deploy page](https://queuebox-docs.pages.dev/operations/deploy/) holds the supported versions, and
+[Use custom tables](https://queuebox-docs.pages.dev/how-to/use-custom-tables/) holds the column mapping.
 
 - Coding agents read [`/llms.txt`](https://queuebox-docs.pages.dev/llms.txt) or [`/llms-full.txt`](https://queuebox-docs.pages.dev/llms-full.txt), and
   every page is also Markdown at its URL plus `.md`.
@@ -160,16 +174,7 @@ configuration reference and the operations runbook.
 | [TESTING.md](TESTING.md) | The test strategy and the coverage gates. |
 | [CHANGELOG.md](CHANGELOG.md) | What changed in each release. |
 
-## Database support
-
-QueueBox runs on PostgreSQL and on SQL Server.
-[The deploy page](https://queuebox-docs.pages.dev/operations/deploy/) holds the supported versions, and
-[Use custom tables](https://queuebox-docs.pages.dev/how-to/use-custom-tables/) holds the column mapping.
-
 ## Roadmap
-
-QueueBox 1.0 does not ship these features. The list is a statement of intent, not a promise of a
-date.
 
 | Feature | Target | Note |
 |---------|--------|------|
@@ -178,20 +183,15 @@ date.
 | Admin user interface | not scheduled | |
 | Kubernetes Helm chart | not scheduled | The Kubernetes section of [the deploy page](https://queuebox-docs.pages.dev/operations/deploy/#kubernetes) covers the same ground. |
 
-A row with a version number is work that a maintainer intends to do. A row that says
-"not scheduled" is work that nobody has committed to. Do not plan a deployment around a row of the
-second kind.
-
 ## Support
 
 QueueBox is maintained today. Report a defect as a GitHub issue. Report a security defect through
 [SECURITY.md](SECURITY.md), never as a public issue. There is no commercial support contract and
 no response time commitment for an issue.
 
-The coverage badge states the gate that CI enforces, not a measured figure. `check` fails below 80
-percent line coverage and 70 percent branch coverage across the build, and below 60 percent line
-coverage in any module. [TESTING.md](TESTING.md) holds the detail. The badge becomes a measured
-figure when the project adopts a coverage service.
+The maintainer designs QueueBox and writes much of its code with AI coding agents. Nothing ships
+on an agent's word: each guarantee above names a test, CI runs it on every change, and
+[docs/build/STATUS.md](docs/build/STATUS.md) records each defect that review found and its test.
 
 ## License
 
