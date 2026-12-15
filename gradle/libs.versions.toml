@@ -3,16 +3,16 @@
 # https://docs.gradle.org/current/userguide/platforms.html#sub::toml-dependencies-format
 
 [versions]
-kotlin = "2.4.20"
+kotlin = "2.5.0"
 kotlinxDatetime = "0.8.0"
-kotlinxSerializationJSON = "1.11.0"
+kotlinxSerializationJSON = "1.13.0"
 kotlinxCoroutines = "1.11.0"
 ktor = "3.5.2"
 hoplite = "2.9.0"
 micrometer = "1.17.1"
 jsonata = "0.9.10"
 flyway = "11.1.0"
-cyclonedx = "1.10.0"
+cyclonedx = "3.5.1"
 slf4j = "2.0.20"
 logback = "1.6.3"
 logstashEncoder = "8.0"

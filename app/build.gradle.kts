@@ -128,15 +128,21 @@ tasks.test {
  * every `testImplementation` too, so a provider that ships only to the tests still resolves there.
  * The runtime configuration is the thing the image contains, so the check reads that.
  */
-val verifyShippedProviders by tasks.registering {
+val verifyShippedProviders = tasks.register("verifyShippedProviders") {
     group = "verification"
     description = "Checks that every documented database provider reaches the runtime class path"
 
-    // The component identifiers, not the artifact file names. A project shows as "project
-    // :sqlserver", so the check cannot be satisfied by a look-alike such as
-    // "flyway-database-sqlserver".
+    // The component identifiers, not the artifact file names. A project is named from its typed
+    // path as "project :sqlserver", so the check cannot be satisfied by a look-alike such as
+    // "flyway-database-sqlserver". The display name is not used for projects, because Gradle 9
+    // changed its format.
     val runtimeNames = configurations.named("runtimeClasspath").map { configuration ->
-        configuration.incoming.resolutionResult.allComponents.map { it.id.displayName }
+        configuration.incoming.resolutionResult.allComponents.map { component ->
+            when (val id = component.id) {
+                is ProjectComponentIdentifier -> "project ${id.projectPath}"
+                else -> id.displayName
+            }
+        }
     }
 
     doLast {
