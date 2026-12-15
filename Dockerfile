@@ -16,9 +16,10 @@ WORKDIR /app
 
 # The base image lags the Alpine security branch, and a released image must not carry a known
 # HIGH advisory that a patched package already fixes. This upgrades the TLS packages, libexpat,
-# brotli-libs, musl and zlib only, so the rest of the image stays exactly as the pinned digest
-# built it. Remove it once the pinned Temurin digest ships the fixed packages itself.
-RUN apk --no-cache upgrade openssl libssl3 libcrypto3 libexpat brotli-libs musl musl-utils zlib
+# brotli-libs, musl, zlib, busybox and sqlite-libs only, so the rest of the image stays exactly as
+# the pinned digest built it. Remove it once the pinned Temurin digest ships the fixed packages itself.
+RUN apk --no-cache upgrade openssl libssl3 libcrypto3 libexpat brotli-libs musl musl-utils zlib \
+    busybox busybox-binsh ssl_client sqlite-libs
 
 # Copy built application
 COPY --from=builder /app/app/build/install/app .
