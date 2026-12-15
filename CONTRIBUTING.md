@@ -14,7 +14,7 @@ through [SECURITY.md](SECURITY.md), not through a public issue.
 | Docker | A running daemon | The integration and end-to-end tests start containers. |
 | Git | Any recent version | Source control. |
 
-The Gradle wrapper installs Gradle 8.13. Do not install Gradle by hand. Always call `./gradlew`.
+The Gradle wrapper installs Gradle 9.8.2. Do not install Gradle by hand. Always call `./gradlew`.
 
 The Foojay toolchain resolver downloads a Java 21 toolchain when the local JDK is a different
 release. The first build therefore needs network access.

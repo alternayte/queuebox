@@ -51,12 +51,23 @@ version = (findProperty("queueboxVersion") as String?) ?: gitVersion()
  * Jetty, Testcontainers and the rest. A scan of that document then blocks a release on a
  * vulnerability in code that never leaves the build machine, and it hides the shipped set in the
  * noise. Only the runtime class path ships.
+ *
+ * CycloneDX 3 builds one document per project and merges them in the root `cyclonedxBom` task.
+ * The filter goes on every per-project task, and the merged document keeps the path that the
+ * security and release workflows read.
  */
-tasks.named<org.cyclonedx.gradle.CycloneDxTask>("cyclonedxBom") {
-    includeConfigs = listOf("runtimeClasspath")
+allprojects {
+    tasks.withType<org.cyclonedx.gradle.CyclonedxDirectTask>().configureEach {
+        includeConfigs = listOf("runtimeClasspath")
+    }
 }
 
-val sbom by tasks.registering(Copy::class) {
+tasks.named<org.cyclonedx.gradle.CyclonedxAggregateTask>("cyclonedxBom") {
+    jsonOutput = layout.buildDirectory.file("reports/bom.json")
+    xmlOutput = layout.buildDirectory.file("reports/bom.xml")
+}
+
+val sbom = tasks.register<Copy>("sbom") {
     group = "documentation"
     description = "Builds the software bill of materials under the released name"
     dependsOn("cyclonedxBom")
@@ -68,7 +79,7 @@ val sbom by tasks.registering(Copy::class) {
 
 
 // Aggregated JaCoCo report - collect coverage from all subprojects
-val jacocoAggregatedReport by tasks.registering(JacocoReport::class) {
+val jacocoAggregatedReport = tasks.register<JacocoReport>("jacocoAggregatedReport") {
     group = "verification"
     description = "Generates aggregated code coverage report for all subprojects"
 
@@ -89,7 +100,7 @@ val jacocoAggregatedReport by tasks.registering(JacocoReport::class) {
 }
 
 // Aggregated JaCoCo verification - enforce coverage thresholds across all subprojects
-val jacocoAggregatedVerification by tasks.registering(JacocoCoverageVerification::class) {
+val jacocoAggregatedVerification = tasks.register<JacocoCoverageVerification>("jacocoAggregatedVerification") {
     group = "verification"
     description = "Verifies aggregated code coverage meets minimum thresholds"
     dependsOn(jacocoAggregatedReport)
@@ -125,14 +136,14 @@ tasks.named("check") {
     dependsOn(jacocoAggregatedVerification)
 }
 
-val checkCoverage by tasks.registering {
+val checkCoverage = tasks.register("checkCoverage") {
     group = "verification"
     description = "Runs all tests and verifies coverage thresholds"
     dependsOn(jacocoAggregatedVerification)
 }
 
 // Convenience task to run all tests with coverage report
-val testWithCoverage by tasks.registering {
+val testWithCoverage = tasks.register("testWithCoverage") {
     group = "verification"
     description = "Runs all tests and generates coverage report"
     dependsOn(jacocoAggregatedReport)

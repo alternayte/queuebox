@@ -12,7 +12,7 @@ This document describes how to build QueueBox from the source. Most users do not
 - Git. The build reads the version from the Git tag, so a shallow clone without tags produces the
   fallback version.
 
-The repository contains the Gradle wrapper, version 8.13. Do not install Gradle.
+The repository contains the Gradle wrapper, version 9.8.2. Do not install Gradle.
 
 ## Build the project
 
