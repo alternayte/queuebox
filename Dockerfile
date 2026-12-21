@@ -3,7 +3,7 @@
 
 # Build stage
 # The tag stays next to the digest, so Dependabot bumps the digest within the same tag.
-FROM gradle:9.8.2-jdk21@sha256:85f8f572045bfb31874d66d7d8a2bd0c17d8cb9ad34b6a4d02f5d552b4b92c04 AS builder
+FROM gradle:9.9.4-jdk21@sha256:19299915aea1616dbc8d366516f60ca5f7c0d6f150b36146c9ba00bb801e2ed2 AS builder
 WORKDIR /app
 COPY . .
 # .dockerignore excludes .git, so Gradle cannot derive the version from the tag. The release passes it.
