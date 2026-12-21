@@ -459,7 +459,7 @@ jobs:
           fetch-depth: 0
 
       - name: Set up Docker buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Build the image
         # The pull request build stays on one architecture, because the release workflow holds
