@@ -54,7 +54,7 @@ snappyFloor = "1.1.10.9"
 
 # Testing
 testcontainers = "1.21.4"
-mockk = "1.14.11"
+mockk = "1.14.13"
 
 [libraries]
 kotlinGradlePlugin = { module = "org.jetbrains.kotlin:kotlin-gradle-plugin", version.ref = "kotlin" }
