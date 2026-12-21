@@ -464,7 +464,7 @@ jobs:
       - name: Build the image
         # The pull request build stays on one architecture, because the release workflow holds
         # the multi-architecture build. `load` puts the image into the local daemon.
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           push: false
